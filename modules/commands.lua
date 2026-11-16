@@ -1,7 +1,12 @@
--- run で呼べる組み込みの Command。コマンドパレットにも並ぶ。
+-- run で呼べる組み込みの Command。コマンドパレットにも、この順で並ぶ。
+local finderCut = require("modules.finder_cut")
+local remap = require("modules.remap")
+local timer = require("modules.timer")
+
 local M = {}
 
--- 循環参照を避けるため、各モジュールは実行時に読み込む。
+-- palette と reloader は、このモジュールを（hotkeys を通して）読み込む側にある。
+-- 循環を避けるため、この2つだけは実行時に読み込む。どちらも init.lua が起動時に読み込んでいる。
 local COMMANDS = {
   {
     id = "palette",
@@ -11,7 +16,7 @@ local COMMANDS = {
   {
     id = "timer",
     label = "タイマー",
-    run = function() require("modules.timer").toggle() end,
+    run = timer.toggle,
   },
   {
     id = "reload",
@@ -26,17 +31,17 @@ local COMMANDS = {
   {
     id = "finder-cut",
     label = "Finder でファイルを切り取り",
-    run = function() require("modules.finder_cut").cut() end,
+    run = finderCut.cut,
   },
   {
     id = "finder-paste",
     label = "Finder で貼り付け（切り取ったファイルは移動）",
-    run = function() require("modules.finder_cut").paste() end,
+    run = finderCut.paste,
   },
   {
     id = "remap-off",
     label = "キー変換を一時解除",
-    run = function() require("modules.remap").clear() end,
+    run = remap.clear,
   },
 }
 

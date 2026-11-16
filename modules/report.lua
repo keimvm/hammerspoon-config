@@ -64,6 +64,7 @@ function Report:at(segment)
   return setmetatable({ problems = self.problems, path = path }, Report)
 end
 
+-- 問題を記録する。検証の結果としてそのまま返せるよう、常に false を返す。
 function Report:add(message)
   local path = self.path == "" and "config" or self.path
   table.insert(self.problems, path .. ": " .. message)
@@ -78,6 +79,11 @@ end
 function Report:string(value)
   if type(value) == "string" and value ~= "" then return true end
   return self:add("空でない文字列を指定してください")
+end
+
+function Report:boolean(value)
+  if type(value) == "boolean" then return true end
+  return self:add("true か false を指定してください")
 end
 
 -- 1 から順に番号が続くリストであることを確かめる。
@@ -99,13 +105,10 @@ function Report:list(value)
 end
 
 -- 知らない項目名を、打ち間違いの候補とともに報告する。
+-- positional は、名前のない値として受け付ける先頭からの個数。
 function Report:fields(value, allowed, positional)
-  local names = {}
   local known = {}
-  for _, name in ipairs(allowed) do
-    known[name] = true
-    table.insert(names, name)
-  end
+  for _, name in ipairs(allowed) do known[name] = true end
 
   local unknown = {}
   for key in pairs(value) do
@@ -116,7 +119,7 @@ function Report:fields(value, allowed, positional)
 
   for _, key in ipairs(unknown) do
     if type(key) == "string" then
-      self:at(key):add("不明な項目です" .. M.hint(key, names))
+      self:at(key):add("不明な項目です" .. M.hint(key, allowed))
     else
       self:add(string.format("[%s] の値は使えません。項目名 = 値 の形で書いてください", tostring(key)))
     end

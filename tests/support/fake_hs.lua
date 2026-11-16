@@ -56,10 +56,20 @@ function M.app(name, options)
   }
   for _, window in ipairs(app.windows) do window.owner = app end
 
+  -- options.bundle = false は、バンドルを持たないプロセス。実物と同じく path() は例外を投げ、bundleID() は nil を返す。
+  local hasBundle = options.bundle ~= false
   function app:name() return name end
-  function app:path() return options.path or ("/Applications/" .. name .. ".app") end
+  function app:path()
+    if not hasBundle then error("NSInvalidArgumentException: *** -[NSBundle initWithURL:]: nil URL argument") end
+    return options.path or ("/Applications/" .. name .. ".app")
+  end
   function app:pid() return pid end
-  function app:bundleID() return options.bundleID or ("test." .. string.lower(name)) end
+  function app:bundleID()
+    if not hasBundle then return nil end
+    return options.bundleID or ("test." .. string.lower(name))
+  end
+  -- 1 は Dock に出るアプリ、0 は出ないアプリ、-1 は画面を持てないプロセス。
+  function app:kind() return options.kind or 1 end
   function app:allWindows() return self.windows end
   function app:mainWindow() return self.main or self.windows[1] end
   function app:focusedWindow() return self.focused end
@@ -126,6 +136,7 @@ function M.new()
     sounds = {},
     tasks = {},
     timers = {},
+    unavailableKeys = {},
     activeSpaces = { main = 1 },
     windowList = {},
     hideScripts = {},
@@ -171,18 +182,21 @@ function M.new()
     hs.keycodes.map[code] = name
   end
 
-  local function createHotkey(operation, enabled, mods, key, pressedFn, releasedFn, repeatFn)
+  -- state.rejectedKeys のキーは作成時にエラーになり、state.unavailableKeys のキーは有効にできない。
+  local function createHotkey(operation, mods, key, pressedFn, releasedFn, repeatFn)
     if state.rejectedKeys[key] then error("key is reserved: " .. key) end
     table.insert(state.operations, operation)
     local hotkey = {
-      enabled = enabled,
+      enabled = false,
       mods = mods,
       key = key,
       pressedFn = pressedFn,
       releasedFn = releasedFn,
       repeatFn = repeatFn,
     }
+    -- 実物と同じく、他が使っている組み合わせを有効にできなければ nil を返す。
     function hotkey:enable()
+      if state.unavailableKeys[key] then return nil end
       self.enabled = true
       return self
     end
@@ -194,12 +208,12 @@ function M.new()
     return hotkey
   end
 
-  function hs.hotkey.bind(mods, key, pressedFn, releasedFn, repeatFn)
-    return createHotkey("hotkey.bind", true, mods, key, pressedFn, releasedFn, repeatFn)
+  function hs.hotkey.bind(...)
+    return createHotkey("hotkey.bind", ...):enable()
   end
 
-  function hs.hotkey.new(mods, key, pressedFn, releasedFn, repeatFn)
-    return createHotkey("hotkey.new", false, mods, key, pressedFn, releasedFn, repeatFn)
+  function hs.hotkey.new(...)
+    return createHotkey("hotkey.new", ...)
   end
 
   -- state.frontmostApplication がなければ、登録済みで frontmost の app を返す。
@@ -233,8 +247,19 @@ function M.new()
     end
   end
 
-  function hs.application.get(hint)
-    return state.applications[hint]
+  -- 名前の部分一致やウィンドウのタイトルでも探す get / find は用意しない。使うとテストが失敗する。
+  function hs.application.runningApplications()
+    local apps = {}
+    for _, app in pairs(state.applications) do table.insert(apps, app) end
+    return apps
+  end
+
+  function hs.application.applicationsForBundleID(bundleID)
+    local apps = {}
+    for _, app in pairs(state.applications) do
+      if app:bundleID() == bundleID then table.insert(apps, app) end
+    end
+    return apps
   end
 
   -- 各要素の問い合わせ時点の上限を記録し、state.axErrors で AX の失敗を再現する。
@@ -293,13 +318,10 @@ function M.new()
     return element
   end
 
-  function hs.application.find(hint)
-    return state.applications[hint]
-  end
-
+  -- state.launchFails が真なら、アプリが見つからなかったことにする。
   function hs.application.launchOrFocus(appName)
     table.insert(state.launchedApps, appName)
-    return true
+    return not state.launchFails
   end
 
   function hs.spaces.activeSpaces()
@@ -374,6 +396,7 @@ function M.new()
       self.visible = false
       return self
     end
+    function chooser:isVisible() return self.visible end
     -- 行を選んだときと同じく、閉じてから callback を呼ぶ。
     function chooser:select(index)
       self.visible = false
@@ -385,7 +408,7 @@ function M.new()
   end
 
   -- NSRunningApplication の hide は state.hideScripts に分けて記録し、隠す動作を再現する。
-  -- state.hideScriptFails か、pid の app がなければ失敗を返す。
+  -- state.hideScriptFails か、pid の app（登録済みか最前面）がなければ失敗を返す。
   function hs.osascript.applescript(script)
     local pid = tonumber(script:match("runningApplicationWithProcessIdentifier:(%d+)"))
     if not pid then
@@ -395,7 +418,9 @@ function M.new()
 
     table.insert(state.hideScripts, script)
     if state.hideScriptFails then return false end
-    for _, app in pairs(state.applications) do
+    local candidates = { state.frontmostApplication }
+    for _, app in pairs(state.applications) do table.insert(candidates, app) end
+    for _, app in pairs(candidates) do
       if app:pid() == pid then
         app.hidden, app.frontmost = true, false
         return true, false

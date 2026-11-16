@@ -43,7 +43,7 @@ local function startFromQuery(state, query)
   timer.toggle()
   local chooser = state.choosers[#state.choosers]
   typeQuery(chooser, query)
-  chooser.callback(chooser.currentChoices[1])
+  chooser:select(1)
   return chooser
 end
 
@@ -120,7 +120,7 @@ test.test("Timer は単位記号以外を別の時間値へ変換しない", fun
   test.equal("1.5", chooser.queryValue)
   test.equal(1, #chooser.currentChoices)
   test.equal("数字と s / m だけ入力してください", chooser.currentChoices[1].text)
-  chooser.callback(chooser.currentChoices[1])
+  chooser:select(1)
   test.equal(0, #state.menubars)
 end)
 
@@ -136,7 +136,7 @@ test.test("Timer は空では候補を出さず範囲外では許容範囲を示
   typeQuery(chooser, "0")
   test.equal(1, #chooser.currentChoices)
   test.equal("1〜180分で入力してください", chooser.currentChoices[1].text)
-  chooser.callback(chooser.currentChoices[1])
+  chooser:select(1)
   test.equal(0, #state.menubars)
 
   timer.toggle()
@@ -144,7 +144,7 @@ test.test("Timer は空では候補を出さず範囲外では許容範囲を示
   typeQuery(chooser, "181")
   test.equal(1, #chooser.currentChoices)
   test.equal("1〜180分で入力してください", chooser.currentChoices[1].text)
-  chooser.callback(chooser.currentChoices[1])
+  chooser:select(1)
   test.equal(0, #state.menubars)
 
   timer.toggle()
@@ -153,7 +153,7 @@ test.test("Timer は空では候補を出さず範囲外では許容範囲を示
   typeQuery(chooser, "10801")
   test.equal(1, #chooser.currentChoices)
   test.equal("1〜10800秒で入力してください", chooser.currentChoices[1].text)
-  chooser.callback(chooser.currentChoices[1])
+  chooser:select(1)
   test.equal(0, #state.menubars)
 end)
 
@@ -183,7 +183,7 @@ test.test("Timer は1秒の countdown を 0:01 のまま完了し無期限 alert
   local chooser = state.choosers[1]
   typeQuery(chooser, "1")
   hotkeyFor(state, "tab").pressedFn()
-  chooser.callback(chooser.currentChoices[1])
+  chooser:select(1)
 
   local menubar = activeMenubar(state)
   test.equal("0:01", menubar.title)
@@ -345,4 +345,18 @@ test.test("Timer は実行中だけ残り時間を返し、cancel で止める",
   test.equal(nil, timer.remainingText())
   test.equal(nil, activeMenubar(state))
   test.equal(0, #state.alerts)
+end)
+
+test.test("Timer は入力画面が閉じているのに Tab が有効なら、単位を変えずに無効へ戻す", function()
+  local _, state = setup()
+  require("modules.timer").toggle()
+  local chooser = state.choosers[1]
+  local tabHotkey = hotkeyFor(state, "tab")
+
+  -- callback が呼ばれないまま閉じたことにする。
+  chooser.visible = false
+  tabHotkey.pressedFn()
+
+  test.equal(false, tabHotkey.enabled)
+  test.equal("分（1〜180）", chooser.placeholderTextValue)
 end)

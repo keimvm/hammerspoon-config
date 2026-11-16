@@ -5,10 +5,19 @@ local function mappingsOf(state, index)
   return state.jsonValues[index or 1].UserKeyMapping
 end
 
+-- 設定を変換の一覧にして適用する。
+local function apply(config)
+  local remap = require("modules.remap")
+  local root = require("modules.report").new()
+  local mappings = remap.compile(config, root:at("remap"))
+  test.equal(0, #root.problems, table.concat(root.problems, "\n"))
+  remap.start(mappings)
+end
+
 test.test("Input Remap は設定を hidutil の UserKeyMapping として名前順に適用する", function()
   local _, state = fakeHs.install()
 
-  require("modules.remap").apply({
+  apply({
     caps_lock = "left_control",
     left_control = "left_command",
     left_command = "eisu",
@@ -36,7 +45,7 @@ end)
 test.test("Input Remap は Escape や右 Option など修飾キー以外も変換できる", function()
   local _, state = fakeHs.install()
 
-  require("modules.remap").apply({ caps_lock = "escape", right_option = "forwarddelete" })
+  apply({ caps_lock = "escape", right_option = "forwarddelete" })
 
   local mappings = mappingsOf(state)
   test.equal(0x700000029, mappings[1].HIDKeyboardModifierMappingDst)
@@ -46,12 +55,11 @@ end)
 
 test.test("Input Remap は設定がなければ触らず、空なら変換を解除する", function()
   local _, state = fakeHs.install()
-  local remap = require("modules.remap")
 
-  remap.apply(nil)
+  apply(nil)
   test.equal(0, #state.tasks)
 
-  remap.apply({})
+  apply({})
   test.equal(1, #state.tasks)
   test.equal(0, #mappingsOf(state))
 end)
@@ -68,7 +76,7 @@ end)
 test.test("Input Remap は hidutil の失敗を記録する", function()
   local _, state = fakeHs.install()
 
-  require("modules.remap").apply({ caps_lock = "left_control" })
+  apply({ caps_lock = "left_control" })
   state.tasks[1].callback(1, "", "permission denied")
 
   test.contains(state.logs[1].message, "hidutil failed: permission denied")

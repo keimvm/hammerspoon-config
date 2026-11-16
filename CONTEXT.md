@@ -24,6 +24,10 @@ _Avoid_: Handler, callback
 Hotkey が有効な範囲。`only` は指定したアプリが最前面の間だけ、`except` は指定したアプリが最前面の間を除いて有効にする。範囲が重ならなければ、同じ Hotkey Identity をアプリごとに使い分けられる。
 _Avoid_: Context, condition, App Hotkey Blocker
 
+**App Name**:
+設定でアプリを指す名前。アプリのファイル名から `.app` を除いたものを書く。起動中のアプリとは、表示名（メニューバーに出る名前）とファイル名の両方と、大文字小文字を区別せずに完全一致で比べる。`app`、`only`、`except`、`inputSource` で共通。
+_Avoid_: App hint, bundle name, process name
+
 **Command**:
 `run` で名前を指定して呼べる組み込みの動作（`palette`、`timer`、`reload`、`console`、`finder-cut`、`finder-paste`、`remap-off`）。コマンドパレットにも並ぶ。
 _Avoid_: Action（Hotkey の動作の種類を指す）
@@ -33,8 +37,12 @@ _Avoid_: Action（Hotkey の動作の種類を指す）
 _Avoid_: Launcher, cheat sheet
 
 **Config Preflight**:
-副作用を起こす前に `config.lua` 全体を検証し、問題を項目の場所とともにまとめて返す処理。設定データは変更せず、アプリの存在などの環境は調べない。
+副作用を起こす前に `config.lua` 全体を検証し、Plan に変換する処理。問題は項目の場所とともにまとめて返し、1つでもあれば Plan を返さない。設定データは変更せず、アプリの存在などの環境は調べない。
 _Avoid_: Validation step, lint
+
+**Plan**:
+Config Preflight が検証に通った設定から作る、各機能がそのまま適用できる形。各機能の `start` は Plan だけを受け取るため、検証していない設定は適用できない。
+_Avoid_: Parsed config, compiled config, validated config
 
 **Safe Reload**:
 `config.lua` の保存を監視し、Config Preflight に通った場合だけ再読み込みする仕組み。通らなければ今の状態を保ったまま問題を表示する。

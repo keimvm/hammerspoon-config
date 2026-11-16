@@ -5,14 +5,9 @@ local MAX_PROBLEM_LINES = 8
 local CHOOSER_FG = { red = 0.96, green = 0.97, blue = 0.98, alpha = 1 }
 local CHOOSER_SUBTEXT = { red = 0.66, green = 0.70, blue = 0.76, alpha = 1 }
 
+local log = hs.logger.new("config", "warning")
 local stickyIds = {}
 local dismissTap
-local log
-
-local function logger()
-  log = log or hs.logger.new("config", "warning")
-  return log
-end
 
 local function dismissSticky()
   for _, id in ipairs(stickyIds) do
@@ -32,6 +27,7 @@ function M.toast(text, seconds)
 end
 
 -- 画面をクリックするまで表示する。クリックはそのまま対象へ通す。
+-- クリックを見る eventtap は、表示が残っている間だけ動かす。
 function M.sticky(text)
   local id = hs.alert.show(text, "indefinite")
   if not id then return nil end
@@ -54,8 +50,8 @@ end
 
 -- 問題の一覧を Console に残し、先頭の数件を画面に出す。
 function M.problems(title, problems)
-  logger().e(title)
-  for _, problem in ipairs(problems) do logger().e("  " .. problem) end
+  log.e(title)
+  for _, problem in ipairs(problems) do log.e("  " .. problem) end
 
   local lines = { title }
   for index = 1, math.min(#problems, MAX_PROBLEM_LINES) do

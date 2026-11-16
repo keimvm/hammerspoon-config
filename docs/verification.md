@@ -20,14 +20,15 @@ git diff --check
 | 対象 | 主な確認内容 | テスト |
 | --- | --- | --- |
 | 起動 | 同梱の設定での適用内容、問題がある設定では何も適用せず監視だけ始めること、登録できない Hotkey の報告、常駐する eventtap が Dock Toggle の左クリックだけで keyDown を監視しないこと | [init_test.lua](../tests/init_test.lua) |
-| Config Preflight | 型・項目名・キー名の検証、打ち間違いの候補、問題の集約、Hotkey Identity の重複と範囲による使い分け、設定データを変更しないこと | [preflight_test.lua](../tests/preflight_test.lua)、[chord_test.lua](../tests/chord_test.lua) |
-| Hotkey | send の繰り返しと once、run の Command と関数・失敗時の表示、only / except の切り替え、表示名 | [hotkeys_test.lua](../tests/hotkeys_test.lua) |
+| Config Preflight | 型・項目名・キー名の検証、打ち間違いの候補、問題の集約、Hotkey Identity の重複と範囲による使い分け、Plan への変換と問題があるときに Plan を返さないこと、設定データを変更しないこと | [preflight_test.lua](../tests/preflight_test.lua)、[chord_test.lua](../tests/chord_test.lua) |
+| Hotkey | send の繰り返しと once、run の Command と関数・失敗時の表示、only / except の切り替え、表示名とファイル名のどちらでも Scope が一致すること、登録・有効化できない組み合わせの報告、表示名 | [hotkeys_test.lua](../tests/hotkeys_test.lua) |
+| アプリの照合 | 表示名とファイル名での一致、名前の一部だけでは一致しないこと、Dock に出るアプリの優先、最前面のアプリを先に確かめること、バンドルを持たないプロセスが混ざっても例外を出さないこと、AX を使わない最前面の判定 | [apps_test.lua](../tests/apps_test.lua) |
 | Safe Reload | 対象ファイルだけの監視、内容が同じ保存の無視、問題がある変更の拒否、Command からの強制再読み込み | [reloader_test.lua](../tests/reloader_test.lua) |
-| Input Remap・Input Source | hidutil に渡す変換、解除、失敗の記録、最前面アプリに応じた英数・かな | [remap_test.lua](../tests/remap_test.lua)、[input_source_test.lua](../tests/input_source_test.lua) |
-| App Switcher | 起動、非表示、Space の優先、直前のウィンドウへの復帰、最小化中の除外、2回押しでの巡回と非表示の保留、再表示、Finder の非 standard window とデスクトップの区別、補助要素の除外、Space 取得失敗時の誤移動防止、タイトルのないダイアログの除外、画面上の window が1つのときに AX を使わず隠すこと、NSRunningApplication で隠せないときの代替 | [app_switcher_test.lua](../tests/app_switcher_test.lua) |
+| Input Remap・Input Source | hidutil に渡す変換、解除、失敗の記録、最前面アプリに応じた英数・かな、表示名とファイル名のどちらで書いたアプリでも切り替わること | [remap_test.lua](../tests/remap_test.lua)、[input_source_test.lua](../tests/input_source_test.lua) |
+| App Switcher | 起動、非表示、Space の優先、直前のウィンドウへの復帰、最小化中の除外、2回押しでの巡回と非表示の保留、再表示、Finder の非 standard window とデスクトップの区別、補助要素の除外、Space 取得失敗時の誤移動防止、タイトルのないダイアログの除外、画面上の window が1つのときに AX を使わず隠すこと、NSRunningApplication で隠せないときの代替、表示名がファイル名と違うアプリの非表示、名前の一部が同じだけのアプリを対象にしないこと、起動できないときの表示 | [app_switcher_test.lua](../tests/app_switcher_test.lua) |
 | Finder Cut | 切り取りでのコピーと移動での貼り付け、移動が1回だけなこと、後から別のものをコピーした・コピーが反映されない・切り取っていない場合の通常の貼り付け、文字の入力欄と Finder 以外での通常の操作、AX の上限と失敗時の通常操作、最前面アプリへ直接送ること、Finder が最前面の間だけ有効なこと | [finder_cut_test.lua](../tests/finder_cut_test.lua)、[init_test.lua](../tests/init_test.lua) |
-| Dock Toggle | 最前面アプリのアイコンで押下と離しを止めて隠すこと、バンドルのパスでの判別、最前面でない・修飾キーつき・Dock 以外・ウィンドウなし・最小化では通すこと、Dock の再起動、各 AX 要素の問い合わせ前の上限設定、上限設定・取得失敗時のクリック通過と復旧後の再試行、設定の検証 | [dock_toggle_test.lua](../tests/dock_toggle_test.lua) |
-| タイマー・コマンドパレット | 入力、単位切り替え、カウントダウン、完了表示・音、パレットの一覧と実行、タイマーの停止 | [timer_test.lua](../tests/timer_test.lua)、[palette_test.lua](../tests/palette_test.lua) |
+| Dock Toggle | 最前面アプリのアイコンで押下と離しを止めて隠すこと、バンドルのパスでの判別、最前面でない・修飾キーつき・Dock 以外・ウィンドウなし・最小化では通すこと、Dock の再起動、各 AX 要素の問い合わせ前の上限設定、上限設定・取得失敗時のクリック通過と復旧後の再試行、NSRunningApplication で隠すこと、最前面がバンドルを持たないアプリでもクリックを通すこと、設定の検証 | [dock_toggle_test.lua](../tests/dock_toggle_test.lua) |
+| タイマー・コマンドパレット | 入力、単位切り替え、閉じた入力画面で Tab を無効に戻すこと、カウントダウン、完了表示・音、パレットの一覧と実行、タイマーの停止 | [timer_test.lua](../tests/timer_test.lua)、[palette_test.lua](../tests/palette_test.lua) |
 
 ## 実機確認
 
@@ -37,10 +38,11 @@ git diff --check
 
 ### Config Preflight と Safe Reload
 
-- [ ] `config.lua` の空白だけを変えて保存すると、何も表示されない。
+- [ ] `config.lua` を内容を変えずに保存すると、何も表示されない。
 - [ ] `{ "ctrl+m", app = "Typora" }` を `{ "ctrl+m", app = "Typora", onyl = "Finder" }` に変えて保存すると、「設定に問題があるため再読み込みしませんでした（今の設定のまま動いています）」と `hotkeys[8].onyl: 不明な項目です（もしかして only）` が表示され、`⌃M` が引き続き動く。
 - [ ] 表示は画面をクリックすると消え、クリック先も通常どおり反応する。Console に同じ内容が残っている。
-- [ ] 元に戻して保存すると「設定を再読み込みしました（Hotkey 18 件）」と表示される。
+- [ ] 元に戻して保存すると「設定を再読み込みしました（Hotkey 19 件）」と表示される。
+- [ ] コマンドパレットの「設定を再読み込み」を選ぶと、`config.lua` を変えていなくても再読み込みされ、同じ表示が出る。
 - [ ] 問題のある状態のまま Hammerspoon を再起動すると「設定に問題があるため、何も適用していません」と表示され、直して保存すると適用される。
 - [ ] `hotkeys` を一時的に `(function() local t = {}; t[2] = { "ctrl+j", send = "left" }; t[4] = { "ctrl+l", send = "right" }; return t end)()` に変えて保存すると、リスト形式の問題が表示され、変更前の Hotkey が引き続き動く。確認後は元に戻す。
 
@@ -60,11 +62,15 @@ git diff --check
 - [ ] Finder でファイルを選んで `F2` を押すと名前の変更が始まり、長押ししても変更の開始と確定を繰り返さない。Finder 以外では `F2` がそのアプリ本来の操作として動く。
 - [ ] Google Chrome が最前面の間は `⌘D` でブックマーク追加が開かない。
 - [ ] Google Chrome 以外では、`⌘D` がそのアプリ本来の操作として動く。
+- [ ] `{ "cmd+d", block = true, only = "Terminal" }` を一時的に追加すると、ターミナルが最前面の間だけ `⌘D`（ウィンドウの分割）が働かなくなる。`only = "ターミナル"` や `only = "terminal"` と書いても同じ。確認後は追加した行を削除する。
 - [ ] テンキーがある環境で `{ "ctrl+pad+", send = "pad+", once = true }` を一時的に追加すると、検証を通り、テキスト入力欄で `⌃` とテンキーの `+` を押すと `+` が1文字入力される。確認後は追加した行を削除する。
 
 ### App Switcher
 
 - [ ] 対象アプリが未起動なら、その Hotkey で起動する。
+- [ ] 対象アプリが未起動で、別のアプリのウィンドウのタイトルに対象アプリの名前が含まれていても（例: ブラウザで「Typora」を検索したタブ）、そのアプリを隠したり前面に出したりせず、対象アプリを起動する。
+- [ ] `{ "ctrl+s", app = "NoSuchApp" }` を一時的に追加して押すと、「NoSuchApp を起動できません。app に書いたアプリ名を確認してください。」と表示される。確認後は追加した行を削除する。
+- [ ] `{ "ctrl+s", app = "Calendar" }` を一時的に追加すると、カレンダー（表示名は「カレンダー」）でも起動・前面化に加えて、非表示とウィンドウの切り替えが働く。確認後は追加した行を削除する。
 - [ ] Finder のウィンドウをすべて閉じ、Finder が最前面の状態でも Hotkey で新しいウィンドウが開く。
 - [ ] 現在の Space の対象ウィンドウが最前面で同じ Hotkey を1回押すと、別の Space のウィンドウも含めてアプリ全体を非表示にする。
 - [ ] Space 1 と Space 2 に対象ウィンドウを用意し、アプリが最前面でない状態から各 Space で Hotkey を押すと、同じ Space のウィンドウにフォーカスする。

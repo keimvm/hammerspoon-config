@@ -1,9 +1,16 @@
 local test = require("tests.test_helper")
 local fakeHs = require("tests.support.fake_hs")
 
-local function start(list)
+-- 設定を Config Preflight と同じ場所（hotkeys）で Hotkey の一覧にし、登録する。
+-- prepare は登録の前に fake の状態を整える。
+local function start(list, prepare)
   local hs, state = fakeHs.install()
-  local bound, failures = require("modules.hotkeys").start(list)
+  if prepare then prepare(state) end
+  local hotkeys = require("modules.hotkeys")
+  local root = require("modules.report").new()
+  local compiled = hotkeys.compile(list, root:at("hotkeys"))
+  test.equal(0, #root.problems, table.concat(root.problems, "\n"))
+  local bound, failures = hotkeys.start(compiled)
   require("modules.frontmost").start()
   return bound, failures, state, hs
 end
@@ -95,14 +102,11 @@ test.test("Hotkey は範囲を分けた同じ組み合わせを最前面アプ�
 end)
 
 test.test("Hotkey は登録できなかった項目を報告し、残りを登録する", function()
-  local hs, state = fakeHs.install()
-  state.rejectedKeys.f5 = true
-  local bound, failures = require("modules.hotkeys").start({
+  local bound, failures = start({
     { "f5", send = "cmd+r" },
     { "ctrl+m", app = "Typora" },
-  })
+  }, function(state) state.rejectedKeys.f5 = true end)
 
-  test.truthy(hs)
   test.equal(1, #bound)
   test.equal("Typora に切り替え", bound[1].label)
   test.equal(1, #failures)
@@ -131,4 +135,53 @@ test.test("Hotkey は既定の名前と範囲の説明を持つ", function()
   test.equal("タイマー", bound[5].label)
   test.equal("カスタム動作", bound[6].label)
   test.equal("エディタ", bound[7].label)
+end)
+
+test.test("Hotkey の Scope は表示名とファイル名のどちらで書いても最前面アプリに一致する", function()
+  local _, _, state = start({
+    { "cmd+d", block = true, only = "Visual Studio Code" },
+    { "ctrl+r", app = "Zed", except = "terminal" },
+  })
+  local blocker, zed = state.hotkeys[1], state.hotkeys[2]
+
+  state.activate(fakeHs.app("Code", { path = "/Applications/Visual Studio Code.app" }))
+  test.equal(true, blocker.enabled)
+  test.equal(true, zed.enabled)
+
+  state.activate(fakeHs.app("ターミナル", { path = "/System/Applications/Utilities/Terminal.app" }))
+  test.equal(false, blocker.enabled)
+  test.equal(false, zed.enabled)
+end)
+
+test.test("Hotkey は有効にできなかった組み合わせを理由とともに報告し、残りを登録する", function()
+  local bound, failures = start({
+    { "f5", send = "cmd+r" },
+    { "ctrl+m", app = "Typora" },
+  }, function(state) state.unavailableKeys.f5 = true end)
+
+  test.equal(1, #bound)
+  test.equal(1, #failures)
+  test.equal(
+    "hotkeys[1]: F5 を登録できませんでした（他のアプリか macOS が使っている可能性があります）",
+    failures[1]
+  )
+end)
+
+test.test("Hotkey は Scope つきの組み合わせを有効にできなければ、その Hotkey について一度だけ知らせる", function()
+  local bound, failures, state = start({
+    { "cmd+d", block = true, only = "Google Chrome" },
+  }, function(state) state.unavailableKeys.d = true end)
+
+  test.equal(1, #bound)
+  test.equal(0, #failures, "範囲に入るまでは有効にしないため、登録時には失敗しない")
+  test.equal(0, #state.alerts)
+
+  state.activate(fakeHs.app("Google Chrome"))
+  test.equal(1, #state.alerts)
+  test.contains(state.alerts[1], "有効にできなかった Hotkey があります")
+  test.contains(state.alerts[1], "hotkeys[1]: ⌘D を有効にできませんでした")
+
+  state.activate(fakeHs.app("Finder"))
+  state.activate(fakeHs.app("Google Chrome"))
+  test.equal(1, #state.alerts, "同じ Hotkey では繰り返し知らせない")
 end)

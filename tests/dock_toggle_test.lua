@@ -8,7 +8,7 @@ local OUTSIDE = { x = 500, y = 300 }
 local function start(options)
   options = options or {}
   local _, state = fakeHs.install()
-  state.applications["com.apple.dock"] = fakeHs.app("Dock", { pid = options.dockPid or 10 })
+  state.applications.Dock = fakeHs.app("Dock", { pid = options.dockPid or 10, bundleID = "com.apple.dock" })
   state.dockItems = {
     {
       x = 80, y = 980, w = 40, h = 40,
@@ -137,7 +137,7 @@ test.test("Dock Toggle は Dock が再起動したら要素を取り直す", fun
   click(tap, ICON)
   test.equal(1, #dockElements(), "同じ Dock には要素を作り直さない")
 
-  state.applications["com.apple.dock"] = fakeHs.app("Dock", { pid = 11 })
+  state.applications.Dock = fakeHs.app("Dock", { pid = 11, bundleID = "com.apple.dock" })
   test.equal(true, (click(tap, ICON)))
   test.equal(2, #dockElements())
   test.equal(11, dockElements()[2].pid)
@@ -201,10 +201,39 @@ end)
 test.test("Dock Toggle の設定は true か false だけを受け付ける", function()
   fakeHs.install()
   local preflight = require("modules.preflight")
+  local function problemsFor(config)
+    local _, problems = preflight.compile(config)
+    return problems
+  end
 
-  test.equal(0, #preflight.check({ dockToggle = true }))
-  test.equal(0, #preflight.check({ dockToggle = false }))
-  local problems = preflight.check({ dockToggle = "yes" })
+  test.equal(0, #problemsFor({ dockToggle = true }))
+  test.equal(0, #problemsFor({ dockToggle = false }))
+  local problems = problemsFor({ dockToggle = "yes" })
   test.equal(1, #problems)
   test.equal("dockToggle: true か false を指定してください", problems[1])
+end)
+
+test.test("Dock Toggle は NSRunningApplication で隠し、AX で隠す app:hide() を使わない", function()
+  local app = zed()
+  function app:hide() error("AX で隠さない") end
+  local state, tap = start({ frontmost = app })
+
+  click(tap, ICON)
+  runTimers(state)
+
+  test.equal(1, #state.hideScripts)
+  test.equal(true, app.hidden)
+  test.equal(0, #state.logs)
+end)
+
+test.test("Dock Toggle は最前面がバンドルを持たないアプリでも、エラーにせずクリックを通す", function()
+  local win = fakeHs.window(1)
+  local tool = fakeHs.app("tool", { bundle = false, frontmost = true, windows = { win }, focusedWindow = win })
+  local state, tap = start({ frontmost = tool })
+
+  local down, up = click(tap, ICON)
+
+  test.equal(false, down)
+  test.equal(false, up)
+  test.equal(0, #state.timers)
 end)

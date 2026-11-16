@@ -7,7 +7,8 @@ local function loadPreflight()
 end
 
 local function problemsFor(config)
-  return loadPreflight().check(config)
+  local _, problems = loadPreflight().compile(config)
+  return problems
 end
 
 local function hasProblem(problems, fragment)
@@ -208,7 +209,8 @@ test.test("Config Preflight は設定データを変更しない", function()
   local entry = { "ctrl+m", app = "Typora", only = "Finder" }
   local config = { hotkeys = { entry }, inputSource = { eisu = { "Zed" } } }
 
-  test.equal(0, #preflight.check(config))
+  local plan, problems = preflight.compile(config)
+  test.truthy(plan, table.concat(problems, "\n"))
   test.equal("Finder", entry.only)
   test.equal(nil, entry.label)
   test.equal(1, #config.hotkeys)
@@ -230,4 +232,56 @@ test.test("Config Preflight は config.lua の構文エラーと実行時エラ�
   test.equal(nil, config)
   expectProblem(problems, "config.lua の実行中にエラーが起きました")
   expectProblem(problems, "boom")
+end)
+
+test.test("Config Preflight は設定を、各機能がそのまま適用できる Plan にする", function()
+  local plan, problems = loadPreflight().compile({
+    remap = { caps_lock = "left_control" },
+    hotkeys = {
+      { "ctrl+i", send = "up" },
+      { "cmd+d", block = true, only = "Google Chrome" },
+    },
+    inputSource = { eisu = { "Zed" } },
+    dockToggle = true,
+  })
+
+  test.truthy(plan, table.concat(problems, "\n"))
+  test.equal(1, #plan.remap)
+  test.equal(0x700000039, plan.remap[1].HIDKeyboardModifierMappingSrc)
+  test.equal(2, #plan.hotkeys)
+  test.equal("hotkeys[1]", plan.hotkeys[1].path)
+  test.equal("↑ を送る", plan.hotkeys[1].label)
+  test.equal("only", plan.hotkeys[2].scope.kind)
+  test.equal(0x66, plan.inputSource.zed)
+  test.equal(true, plan.dockToggle)
+end)
+
+test.test("Config Preflight は書かれていない項目を、何も適用しない Plan にする", function()
+  local plan = assert(loadPreflight().compile({}))
+
+  test.equal(nil, plan.remap, "hidutil に触らない")
+  test.equal(0, #plan.hotkeys)
+  test.equal(nil, plan.inputSource)
+  test.equal(false, plan.dockToggle)
+end)
+
+test.test("Config Preflight は問題があれば Plan を返さない", function()
+  local plan, problems = loadPreflight().compile({ hotkeys = { { "ctrl+i", send = "up" }, { "ctrl+q" } } })
+
+  test.equal(nil, plan)
+  test.equal(1, #problems)
+end)
+
+test.test("Config Preflight は大文字小文字だけが違うアプリ名を同じアプリとして扱う", function()
+  local problems = problemsFor({
+    hotkeys = {
+      { "ctrl+a", block = true, only = "Zed" },
+      { "ctrl+a", app = "Zed", only = "zed" },
+    },
+    inputSource = { eisu = { "Zed" }, kana = { "ZED" } },
+  })
+
+  test.equal(2, #problems, table.concat(problems, "\n"))
+  expectProblem(problems, "hotkeys[2]: ⌃A は hotkeys[1] と重複しています")
+  expectProblem(problems, "inputSource.kana[1]: ZED は inputSource.eisu[1] にもあります")
 end)

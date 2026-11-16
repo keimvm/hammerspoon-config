@@ -22,6 +22,7 @@ local function trim(text)
   return (text:gsub("^%s+", ""):gsub("%s+$", ""))
 end
 
+-- 打ち間違いの候補に使う、英字で書ける修飾キーの名前。
 local function modifierNames()
   local names = {}
   for name in pairs(MODIFIER_ALIASES) do
@@ -41,8 +42,8 @@ local function keyNames()
 end
 
 -- hs.keycodes.map にある名前へ正規化する。見つからなければ nil。
-function M.keyName(key)
-  if type(key) ~= "string" or key == "" then return nil end
+local function keyName(key)
+  if key == "" then return nil end
   local map = hs.keycodes.map
   local lowered = string.lower(key)
   if map[lowered] ~= nil then return lowered end
@@ -50,26 +51,29 @@ function M.keyName(key)
   return nil
 end
 
--- 解析結果は { mods = { "ctrl", "shift" }, key = "u", id = "ctrl+shift+u" }。
--- options.allowFn が真のときだけ fn を修飾キーとして受け付ける。
-function M.parse(text, options)
-  options = options or {}
-  if type(text) ~= "string" or trim(text) == "" then
-    return nil, "\"ctrl+i\" のような文字列で指定してください"
-  end
-
+-- "+" で区切り、修飾キーの並びとキーに分ける。
+local function split(text)
   local parts = {}
   for part in (text .. "+"):gmatch("(.-)%+") do
     table.insert(parts, trim(part))
   end
-  local rawKey = table.remove(parts)
+  local key = table.remove(parts)
   -- pad+ のように末尾の + がキー名の一部なら、分割前の形へ戻す。
-  if rawKey == "" and #parts > 0 and M.keyName(parts[#parts] .. "+") then
-    rawKey = table.remove(parts) .. "+"
+  if key == "" and #parts > 0 and keyName(parts[#parts] .. "+") then
+    key = table.remove(parts) .. "+"
   end
-  if rawKey == nil or rawKey == "" then
-    return nil, "キーがありません: " .. text
+  return parts, key
+end
+
+-- 解析結果は { mods = { "ctrl", "shift" }, key = "u", id = "ctrl+shift+u" }。id は Hotkey Identity。
+-- 解析できなければ nil と理由を返す。options.allowFn が真のときだけ fn を修飾キーとして受け付ける。
+function M.parse(text, options)
+  if type(text) ~= "string" or trim(text) == "" then
+    return nil, "\"ctrl+i\" のような文字列で指定してください"
   end
+
+  local parts, rawKey = split(text)
+  if rawKey == "" then return nil, "キーがありません: " .. text end
 
   local mods, seen = {}, {}
   for _, part in ipairs(parts) do
@@ -77,7 +81,7 @@ function M.parse(text, options)
     if not name then
       return nil, "不明な修飾キーです: " .. part .. report.hint(part, modifierNames())
     end
-    if name == "fn" and not options.allowFn then
+    if name == "fn" and not (options and options.allowFn) then
       return nil, "fn は Hotkey の修飾キーには使えません（send の送り先には使えます）"
     end
     if not seen[name] then
@@ -87,15 +91,13 @@ function M.parse(text, options)
   end
   table.sort(mods, function(a, b) return MODIFIER_ORDER[a] < MODIFIER_ORDER[b] end)
 
-  local key = M.keyName(rawKey)
+  local key = keyName(rawKey)
   if not key then
     return nil, "不明なキーです: " .. rawKey .. report.hint(rawKey, keyNames())
   end
 
-  local idParts = {}
-  for _, mod in ipairs(mods) do table.insert(idParts, mod) end
-  table.insert(idParts, key)
-  return { mods = mods, key = key, id = table.concat(idParts, "+") }
+  local id = #mods > 0 and (table.concat(mods, "+") .. "+" .. key) or key
+  return { mods = mods, key = key, id = id }
 end
 
 -- macOS のメニューと同じ記号で表示する（例: ⌃⇧U、F5、↑）。

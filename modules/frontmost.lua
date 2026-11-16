@@ -4,17 +4,16 @@ local M = {}
 local listeners = {}
 local watcher
 
--- listener は最前面アプリの名前（不明なら nil）を受け取る。
+-- listener は最前面の hs.application（不明なら nil）を受け取る。
 function M.subscribe(listener)
   table.insert(listeners, listener)
 end
 
 local function publish(app)
-  local name = app and app:name()
-  for _, listener in ipairs(listeners) do listener(name) end
+  for _, listener in ipairs(listeners) do listener(app) end
 end
 
--- 監視を始め、現在の最前面アプリをすぐに知らせる。
+-- 監視を始め、現在の最前面アプリをすぐに知らせる。購読する機能がなければ何もしない。
 function M.start()
   if watcher or #listeners == 0 then return end
 

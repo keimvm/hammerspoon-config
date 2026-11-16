@@ -4,7 +4,11 @@ local fakeHs = require("tests.support.fake_hs")
 local function start(config, frontmostApp)
   local _, state = fakeHs.install()
   state.frontmostApplication = frontmostApp
-  require("modules.input_source").start(config)
+  local inputSource = require("modules.input_source")
+  local root = require("modules.report").new()
+  local keyCodes = inputSource.compile(config, root:at("inputSource"))
+  test.equal(0, #root.problems, table.concat(root.problems, "\n"))
+  inputSource.start(keyCodes)
   require("modules.frontmost").start()
   return state
 end
@@ -48,4 +52,15 @@ test.test("Input Source は設定がなければアプリを監視しない", fu
   local state = start({ eisu = {} }, fakeHs.app("Zed"))
 
   test.equal(0, #state.applicationWatchers)
+end)
+
+test.test("Input Source は表示名とファイル名のどちらで書いたアプリでも切り替える", function()
+  local state = start({ eisu = { "Visual Studio Code" }, kana = { "terminal" } }, nil)
+
+  state.activate(fakeHs.app("Code", { path = "/Applications/Visual Studio Code.app" }))
+  state.activate(fakeHs.app("ターミナル", { path = "/System/Applications/Utilities/Terminal.app" }))
+
+  test.equal(2, #state.keyStrokes)
+  test.equal(0x66, state.keyStrokes[1].key)
+  test.equal(0x68, state.keyStrokes[2].key)
 end)

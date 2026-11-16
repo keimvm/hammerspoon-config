@@ -26,14 +26,14 @@ local HID_USAGE = {
   kana = 0x90,
 }
 
-local runningTasks = {}
-local log
+local log = hs.logger.new("remap", "warning")
+local runningTasks = {} -- 完了前に task が回収されないよう保持する。
 
-local function keyNames()
-  local names = {}
-  for name in pairs(HID_USAGE) do table.insert(names, name) end
-  table.sort(names)
-  return names
+local function sortedKeys(map)
+  local keys = {}
+  for key in pairs(map) do table.insert(keys, key) end
+  table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+  return keys
 end
 
 local function usage(name)
@@ -41,7 +41,6 @@ local function usage(name)
 end
 
 local function setUserKeyMapping(mappings)
-  log = log or hs.logger.new("remap", "warning")
   local payload = hs.json.encode({ UserKeyMapping = mappings })
   local task
   task = hs.task.new("/usr/bin/hidutil", function(exitCode, _, stdErr)
@@ -63,48 +62,43 @@ local function setUserKeyMapping(mappings)
   return true
 end
 
-function M.validate(remap, at)
-  if remap == nil then return end
-  if not at:table(remap) then return end
+-- 設定を hidutil に渡す変換の一覧にする。設定がなければ nil（hidutil に触らない）。
+-- 変換元の名前順に並べ、設定が同じなら同じ内容を渡す。
+function M.compile(remap, at)
+  if remap == nil then return nil end
+  if not at:table(remap) then return nil end
 
-  local sources = {}
-  for from in pairs(remap) do table.insert(sources, from) end
-  table.sort(sources, function(a, b) return tostring(a) < tostring(b) end)
-
-  local names = keyNames()
-  for _, from in ipairs(sources) do
+  local names = sortedKeys(HID_USAGE)
+  local mappings = {}
+  for _, from in ipairs(sortedKeys(remap)) do
     local to = remap[from]
     if type(from) ~= "string" then
       at:add("物理キー = \"変換後のキー\" の形で書いてください（例: caps_lock = \"left_control\"）")
     else
       local itemAt = at:at(from)
-      if not HID_USAGE[from] then
+      local fromKnown = HID_USAGE[from] ~= nil
+      local toKnown = type(to) == "string" and HID_USAGE[to] ~= nil
+      if not fromKnown then
         itemAt:add("変換できないキーです" .. report.hint(from, names))
       end
-      if type(to) ~= "string" or not HID_USAGE[to] then
+      if not toKnown then
         itemAt:add("変換先のキーが不明です: " .. tostring(to)
           .. (type(to) == "string" and report.hint(to, names) or ""))
       end
+      if fromKnown and toKnown then
+        table.insert(mappings, {
+          HIDKeyboardModifierMappingSrc = usage(from),
+          HIDKeyboardModifierMappingDst = usage(to),
+        })
+      end
     end
   end
+  return mappings
 end
 
--- 設定がなければ何もしない。空のテーブルなら変換を解除する。
-function M.apply(remap)
-  if remap == nil then return end
-
-  local sources = {}
-  for from in pairs(remap) do table.insert(sources, from) end
-  table.sort(sources)
-
-  local mappings = {}
-  for _, from in ipairs(sources) do
-    table.insert(mappings, {
-      HIDKeyboardModifierMappingSrc = usage(from),
-      HIDKeyboardModifierMappingDst = usage(remap[from]),
-    })
-  end
-  setUserKeyMapping(mappings)
+-- 変換の一覧が空なら、変換を解除する。
+function M.start(mappings)
+  if mappings then setUserKeyMapping(mappings) end
 end
 
 -- 変換を一時的に解除する。再読み込みすると設定の変換に戻る。
@@ -112,10 +106,6 @@ function M.clear()
   if setUserKeyMapping({}) then
     ui.toast("キー変換を解除しました（再読み込みで戻ります）", 2)
   end
-end
-
-function M.keyNames()
-  return keyNames()
 end
 
 return M

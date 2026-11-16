@@ -631,3 +631,42 @@ test.test("App Switcher は window がない app を reopen する", function()
 
   test.equal(1, reopenedWindow.focusCount)
 end)
+
+test.test("App Switcher は表示名がファイル名と違うアプリも、起動中なら launch せずに隠す", function()
+  local hs, state = fakeHs.new()
+  local window = fakeHs.window(10)
+  local app = registerRunningApp(state, "ターミナル", {
+    path = "/System/Applications/Utilities/Terminal.app",
+    frontmost = true, windows = { window }, focusedWindow = window,
+  })
+
+  loadAppSwitcher(hs).toggleOrCycle("Terminal")
+
+  test.equal(true, app.hidden)
+  test.equal(0, #state.launchedApps)
+end)
+
+test.test("App Switcher は名前の一部が同じだけのアプリを対象にせず、launch する", function()
+  local hs, state = fakeHs.new()
+  local window = fakeHs.window(10)
+  local xcode = registerRunningApp(state, "Xcode", {
+    frontmost = true, windows = { window }, focusedWindow = window,
+  })
+
+  loadAppSwitcher(hs).toggleOrCycle("Code")
+
+  test.equal(false, xcode.hidden)
+  test.equal(1, #state.launchedApps)
+  test.equal("Code", state.launchedApps[1])
+  test.equal(0, #state.alerts)
+end)
+
+test.test("App Switcher は launch できなければアプリ名の確認を促す", function()
+  local hs, state = fakeHs.new()
+  state.launchFails = true
+
+  loadAppSwitcher(hs).toggleOrCycle("Tyopra")
+
+  test.equal(1, #state.alerts)
+  test.contains(state.alerts[1], "Tyopra を起動できません")
+end)

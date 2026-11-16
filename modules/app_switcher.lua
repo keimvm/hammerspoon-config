@@ -1,41 +1,19 @@
 -- App Switcher。アプリを起動、フォーカス、非表示、またはウィンドウを順に切り替える。
--- 候補は各ディスプレイで現在表示中の Space を優先する。
+-- 分岐は実機で見つかった問題への対応を積み重ねたもの。経緯は docs/design.md を参照。
+local apps = require("modules.apps")
 local ui = require("modules.ui")
 
 local M = {}
 
 local log = hs.logger.new("app_switcher", "warning")
 -- 最前面で2回押したとみなす間隔（秒）。この間は非表示を保留する。
-local DOUBLE_PRESS_INTERVAL = 0.3
--- 最前面で押した直後の状態。{ key, at, app, hideTimer, winId }
+local DOUBLE_PRESS_SECONDS = 0.3
+-- 新しいウィンドウを開くよう求めてから、それを前面に出すまでの待ち時間（秒）。
+local REOPEN_FOCUS_DELAY_SECONDS = 0.05
+
+-- 最前面で押した直後の状態。{ key, at, app, hideTimer, windowId }
+-- hideTimer は保留中の非表示、windowId は巡回で直前に進めた先。
 local lastPress
-
-local function stateKey(app, fallbackName)
-  return (app and app:bundleID()) or fallbackName
-end
-
-local function findRunningApp(hint)
-  local app = hs.application.get(hint)
-  if app then return app end
-
-  return hs.application.find(hint, false, true)
-end
-
--- app:hide() は AX でアプリに隠すよう求め、結果も AX で読み返す。最前面の Zed などはこの応答に
--- 0.4 秒ほどかかるため、AppleScriptObjC から NSRunningApplication で隠す。失敗したときだけ app:hide() を使う。
--- AppKit を読み込むと1回 0.02 秒ほどかかるため、クラスは NSClassFromString で取る。
--- アプリが終了していればエラーになる。hide の戻り値は隠せた場合も false になるため使わない。
-local function hideApp(app)
-  local ok = hs.osascript.applescript(string.format(
-    'use framework "Foundation"\n'
-      .. '((current application\'s NSClassFromString("NSRunningApplication"))'
-      .. "'s runningApplicationWithProcessIdentifier:%d)'s hide()",
-    app:pid()
-  ))
-  if ok then return end
-  log.wf("hide via NSRunningApplication failed for %s", app:name())
-  app:hide()
-end
 
 -- 保留中の非表示を取り消す。別アプリの Hotkey なら、取り消さずにすぐ隠す。
 local function settlePendingHide(key)
@@ -44,169 +22,140 @@ local function settlePendingHide(key)
   if not (pending and pending.hideTimer) then return end
 
   pending.hideTimer:stop()
-  if pending.key ~= key then hideApp(pending.app) end
+  if pending.key ~= key then apps.hide(pending.app) end
 end
 
--- 候補はアプリのウィンドウ一覧の順（重なり順）に並べる。
-local function getCandidateWindows(app)
-  local wins, ids, seen = {}, {}, {}
-  local function addWindow(win)
-    if not win then return end
-    local id = win:id()
+-- 候補は { window, id } の一覧。アプリのウィンドウ一覧の順（重なり順）に並べる。
+-- OS を跨ぐ ID の取得は候補ごとに1回とし、以降は Lua の値だけを比べる。
+local function candidatesOf(app)
+  local candidates, seen = {}, {}
+  local function add(window)
+    if not window then return end
+    local id = window:id()
     if not id or id <= 0 or seen[id] then return end
-    -- 標準フィルターと同じ種類だけを扱い、補助パネルや Finder のデスクトップを除く。
+    -- 標準の window filter と同じ種類だけを扱い、補助パネルや Finder のデスクトップを除く。
     -- タイトルのないダイアログも除く。Zed の小さな浮動ウィンドウなどが2枚目に数えられ、隠すのが遅れるため。
-    local subrole = win:subrole()
+    local subrole = window:subrole()
     if not hs.window.filter.allowedWindowRoles[subrole] then return end
-    if subrole ~= "AXStandardWindow" and (win:title() or "") == "" then return end
-    table.insert(wins, win)
-    ids[win], seen[id] = id, true
+    if subrole ~= "AXStandardWindow" and (window:title() or "") == "" then return end
+    seen[id] = true
+    table.insert(candidates, { window = window, id = id })
   end
 
-  for _, win in ipairs(app:allWindows() or {}) do
-    addWindow(win)
+  for _, window in ipairs(app:allWindows() or {}) do add(window) end
+  -- 別 Space のウィンドウが一覧から取れないアプリでも、新規表示を求める前に確かめる。
+  if #candidates == 0 then
+    add(app:mainWindow())
+    add(app:focusedWindow())
   end
-  -- 別 Space のウィンドウが一覧から取れないアプリでも、新規表示を要求する前に確認する。
-  if #wins == 0 then
-    addWindow(app:mainWindow())
-    addWindow(app:focusedWindow())
-  end
-  return wins, ids
+  return candidates
 end
 
-local function getPreferredCandidateWindows(wins, ids)
-  if #wins == 0 then return wins, false end
+-- 各ディスプレイで表示中の Space にある候補を優先する。なければ別 Space の候補を返す。
+-- 戻り値は候補と、それが表示中の Space のものかどうか。
+-- Space を確かめられなければ nil を返す。取得の失敗を「ウィンドウがない」と取り違えて別の Space へ移動しないため。
+local function preferCurrentSpace(candidates)
+  if #candidates == 0 then return candidates, false end
 
   local ok, activeSpaces, err = pcall(hs.spaces.activeSpaces)
   if not ok or not activeSpaces or next(activeSpaces) == nil then
     log.wf("active space lookup failed: %s", err or activeSpaces or "unknown error")
     return nil
   end
+  local isActive = {}
+  for _, spaceId in pairs(activeSpaces) do isActive[spaceId] = true end
 
-  local activeSpaceIds = {}
-  for _, spaceId in pairs(activeSpaces) do
-    activeSpaceIds[spaceId] = true
-  end
-
-  local current, other = {}, {}
-  local lookupFailed = false
-  for _, win in ipairs(wins) do
-    local spacesOk, windowSpaces, spacesErr = pcall(hs.spaces.windowSpaces, win)
-    if not spacesOk or not windowSpaces then
-      log.wf(
-        "window space lookup failed for %s: %s",
-        tostring(ids[win]),
-        spacesErr or windowSpaces or "unknown error"
-      )
+  local current, other, lookupFailed = {}, {}, false
+  for _, candidate in ipairs(candidates) do
+    local spacesOk, spaces, spacesErr = pcall(hs.spaces.windowSpaces, candidate.window)
+    if not spacesOk or not spaces then
+      log.wf("window space lookup failed for %s: %s", tostring(candidate.id), spacesErr or spaces or "unknown error")
       lookupFailed = true
-    elseif #windowSpaces > 0 then
-      local isCurrent = false
-      for _, spaceId in ipairs(windowSpaces) do
-        if activeSpaceIds[spaceId] then
-          isCurrent = true
+    elseif #spaces > 0 then
+      local inCurrent = false
+      for _, spaceId in ipairs(spaces) do
+        if isActive[spaceId] then
+          inCurrent = true
           break
         end
       end
-      table.insert(isCurrent and current or other, win)
+      table.insert(inCurrent and current or other, candidate)
     end
+    -- 所属が空の要素（非表示タブなど）は候補から外す。取得の失敗とは区別する。
   end
 
-  -- 空の所属一覧は非表示タブなどにも現れるため候補から外す。API の失敗とは区別する。
-  -- 現在の Space にあると確認できた候補は使えるが、取得失敗時は別 Space へ移動しない。
-  if #current == 0 and lookupFailed then return nil end
-  local isCurrent = #current > 0
-  wins = isCurrent and current or other
-  if #wins == 0 then return nil end
-
-  return wins, isCurrent
+  -- 表示中の Space にあると確かめられた候補は、ほかの取得に失敗していても使える。
+  if #current > 0 then return current, true end
+  if lookupFailed or #other == 0 then return nil end
+  return other, false
 end
 
-local function visibleWindows(wins)
-  local visible = {}
-  for _, win in ipairs(wins) do
-    if not win:isMinimized() then table.insert(visible, win) end
+local function unminimized(candidates)
+  local result = {}
+  for _, candidate in ipairs(candidates) do
+    if not candidate.window:isMinimized() then table.insert(result, candidate) end
   end
-  return visible
+  return result
 end
 
-local function findById(wins, ids, id)
+local function findById(candidates, id)
   if not id then return nil end
-  for _, win in ipairs(wins) do
-    if ids[win] == id then return win end
+  for _, candidate in ipairs(candidates) do
+    if candidate.id == id then return candidate end
   end
 end
 
 local function focusedWindowId(app)
-  local fw = app:focusedWindow()
-  return fw and fw:id()
+  local window = app:focusedWindow()
+  return window and window:id()
 end
 
 -- 戻り先。直前に使ったウィンドウ、なければ重なり順で一番上を選ぶ。
 -- 最小化中のウィンドウは、ほかに候補がないときだけ選ぶ。
-local function topWindow(app, wins, ids)
-  local visible = visibleWindows(wins)
-  local pool = #visible > 0 and visible or wins
-  return findById(pool, ids, focusedWindowId(app)) or pool[1]
+local function returnTarget(app, candidates)
+  local visible = unminimized(candidates)
+  local pool = #visible > 0 and visible or candidates
+  return findById(pool, focusedWindowId(app)) or pool[1]
 end
 
 -- 巡回は重なり順ではなく ID 順にする。前面に出すたびに重なり順が変わるため。
-local function nextWindow(wins, ids, currentId)
-  local sorted = { table.unpack(wins) }
-  -- OS を跨ぐ ID 取得は候補ごとに1回とし、比較関数では Lua の値だけを扱う。
-  table.sort(sorted, function(a, b) return ids[a] < ids[b] end)
-  for i, win in ipairs(sorted) do
-    if ids[win] == currentId then return sorted[(i % #sorted) + 1] end
+local function nextInCycle(candidates, currentId)
+  local sorted = { table.unpack(candidates) }
+  table.sort(sorted, function(a, b) return a.id < b.id end)
+  for index, candidate in ipairs(sorted) do
+    if candidate.id == currentId then return sorted[index % #sorted + 1] end
   end
   return sorted[1]
 end
 
-local function focusWindow(app, win)
-  if not (app and win) then return false end
+local function focus(app, window)
+  if window:isMinimized() then window:unminimize() end
 
-  if win:isMinimized() then
-    win:unminimize()
-  end
-
-  -- 再表示より先に対象を main にする。focus() 自体がアプリの前面化と Finder 対策を行う。
-  win:becomeMain()
+  -- 再表示より先に対象を main にする。先に再表示すると、直前のウィンドウがある別の Space へ移動するため。
+  -- focus() 自体がアプリの前面化と Finder 対策を行う。
+  window:becomeMain()
   app:unhide()
-  win:focus()
-  win:raise()
-  return true
+  window:focus()
+  window:raise()
 end
 
-local function reopenApp(app)
-  local bid = app and app:bundleID()
-  if not bid then return false end
-
-  local ok, _, err = hs.osascript.applescript(
-    string.format('tell application id "%s" to reopen', bid)
-  )
-  if not ok then
-    log.wf("reopen failed for %s: %s", bid, err or "unknown error")
+-- ウィンドウを開くようアプリに求め、開いたものを前面に出す。
+local function reopen(app, name)
+  local bundleID = app:bundleID()
+  if bundleID then
+    local ok, _, err = hs.osascript.applescript(string.format('tell application id "%s" to reopen', bundleID))
+    if not ok then log.wf("reopen failed for %s: %s", bundleID, err or "unknown error") end
   end
 
-  return ok
-end
+  hs.timer.doAfter(REOPEN_FOCUS_DELAY_SECONDS, function()
+    local running = apps.findRunning(name)
+    if not running then return end
 
-local function focusTopWindowAfterReopen(appName)
-  hs.timer.doAfter(0.05, function()
-    local app = findRunningApp(appName)
-    if not app then return end
-
-    local wins, ids = getCandidateWindows(app)
-    wins = getPreferredCandidateWindows(wins, ids)
-    if not (wins and #wins > 0) then return end
-
-    focusWindow(app, topWindow(app, wins, ids))
+    local candidates = preferCurrentSpace(candidatesOf(running))
+    if candidates and #candidates > 0 then
+      focus(running, returnTarget(running, candidates).window)
+    end
   end)
-end
-
--- app:isFrontmost() は AX でアプリに問い合わせるため、最前面の Zed などで 0.4 秒ほど待たされる。
--- NSWorkspace の最前面アプリと pid で比べる。
-local function isFrontmost(app)
-  local front = hs.application.frontmostApplication()
-  return front ~= nil and front:pid() == app:pid()
 end
 
 -- 画面上にある、そのアプリの通常レベルのウィンドウの数。WindowServer の情報だけを使い、アプリには問い合わせない。
@@ -225,81 +174,83 @@ local function onscreenWindowCount(app)
 end
 
 -- 最前面で押されたとき。1回なら隠し、短い間隔で続けて押されたら次のウィンドウへ進む。
--- ウィンドウが1つなら巡回先がないため、待たずに隠す。
-local function pressWhileFrontmost(app, key, visible, ids, focusedId)
+-- visible は表示中の Space にある最小化していない候補。1つなら巡回先がないため、待たずに隠す。
+local function pressWhileFrontmost(app, key, visible, focusedId)
   local now = hs.timer.secondsSinceEpoch()
   local previous = lastPress
-  local isRepeat = previous and previous.key == key and now - previous.at < DOUBLE_PRESS_INTERVAL
+  local isRepeat = previous and previous.key == key and now - previous.at < DOUBLE_PRESS_SECONDS
   settlePendingHide(key)
 
   if #visible < 2 then
-    hideApp(app)
+    apps.hide(app)
     return
   end
 
   if isRepeat then
     -- 前面化の直後は focusedWindow が古いことがあるため、直前に進めた先を基準にする。
-    local target = nextWindow(visible, ids, previous.winId or focusedId)
-    lastPress = { key = key, at = now, winId = ids[target] }
-    focusWindow(app, target)
+    local target = nextInCycle(visible, previous.windowId or focusedId)
+    lastPress = { key = key, at = now, windowId = target.id }
+    focus(app, target.window)
     return
   end
 
   local pending = { key = key, at = now, app = app }
-  pending.hideTimer = hs.timer.doAfter(DOUBLE_PRESS_INTERVAL, function()
+  pending.hideTimer = hs.timer.doAfter(DOUBLE_PRESS_SECONDS, function()
     if lastPress == pending then lastPress = nil end
-    hideApp(app)
+    apps.hide(app)
   end)
   lastPress = pending
 end
 
-function M.toggleOrCycle(appName)
-  local app = findRunningApp(appName)
-  local key = stateKey(app, appName)
+-- name は App Name。状況の判定を先に済ませ、保留中の非表示は動作の直前に片づける。
+function M.toggleOrCycle(name)
+  local app = apps.findRunning(name)
+  local key = (app and app:bundleID()) or name
 
   if not app then
     settlePendingHide(key)
-    hs.application.launchOrFocus(appName)
+    if not hs.application.launchOrFocus(name) then
+      ui.toast(name .. " を起動できません。app に書いたアプリ名を確認してください。", 2)
+    end
     return
   end
 
   -- 画面上のウィンドウが1つなら巡回先がないため、AX で調べずにすぐ隠す。
   -- Zed など、最前面の間は AX の応答に 0.5 秒ほどかかるアプリがあるため。
-  local frontmost = isFrontmost(app)
+  local frontmost = apps.isFrontmost(app)
   if frontmost and onscreenWindowCount(app) == 1 then
     settlePendingHide(key)
-    hideApp(app)
+    apps.hide(app)
     return
   end
 
-  local wins, ids = getCandidateWindows(app)
-  if #wins == 0 then
+  local candidates = candidatesOf(app)
+  if #candidates == 0 then
     settlePendingHide(key)
-    reopenApp(app)
-    focusTopWindowAfterReopen(appName)
+    reopen(app, name)
     return
   end
 
-  local isCurrent
-  wins, isCurrent = getPreferredCandidateWindows(wins, ids)
-  if not wins then
+  local preferred, inCurrentSpace = preferCurrentSpace(candidates)
+  if not preferred then
     settlePendingHide(key)
     ui.toast("デスクトップを確認できませんでした。もう一度押してください。", 2)
     return
   end
 
-  -- Finder のデスクトップが最前面なだけなら、非表示にせず別 Space のウィンドウを開く。
-  if frontmost and isCurrent then
-    local visible = visibleWindows(wins)
+  -- 表示中の Space のウィンドウを使っているときだけ、隠すか巡回する。
+  -- Finder のデスクトップが最前面なだけなら、隠さずに別 Space のウィンドウを開く。
+  if frontmost and inCurrentSpace then
+    local visible = unminimized(preferred)
     local focusedId = focusedWindowId(app)
-    if findById(visible, ids, focusedId) then
-      pressWhileFrontmost(app, key, visible, ids, focusedId)
+    if findById(visible, focusedId) then
+      pressWhileFrontmost(app, key, visible, focusedId)
       return
     end
   end
 
   settlePendingHide(key)
-  focusWindow(app, topWindow(app, wins, ids))
+  focus(app, returnTarget(app, preferred).window)
 end
 
 return M

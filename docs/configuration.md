@@ -31,7 +31,7 @@ return {
 
 問題は `hotkeys[3].app: 空でない文字列を指定してください` のように、項目の場所とともにまとめて表示します。`hotkeys[3]` は `hotkeys` の3番目の項目です。打ち間違いと思われる名前には `（もしかして only）` のように候補を添えます。検証は書き方だけを確かめ、アプリがインストール済みかどうかは調べません。
 
-自動で再読み込みするのは `config.lua` を保存したときだけです。`init.lua` や `modules/` を変えた場合は、コマンドパレットの「設定を再読み込み」か、Hammerspoon のメニューの **Reload Config** を使います。どちらの再読み込みでも、`config.lua` に加えて `init.lua` と読み込み済みモジュールの構文を先に確かめます。
+自動で再読み込みするのは `config.lua` を保存したときだけです。`init.lua` や `modules/` を変えた場合は、コマンドパレットの「設定を再読み込み」を使います。保存したときと同じく `config.lua` を検証し、あわせて `init.lua` と読み込み済みモジュールの構文を確かめてから再読み込みします。Hammerspoon のメニューの **Reload Config** でも再読み込みできますが、こちらは事前に何も確かめません。`init.lua` や `modules/` に構文エラーがあると、何も適用されない状態になります。
 
 ## remap（物理キーの変換）
 
@@ -107,7 +107,7 @@ hotkeys = {
 
 ```lua
 { "cmd+d", block = true, only = "Google Chrome" },
-{ "ctrl+r", app = "Zed", except = { "ターミナル", "cmux" } },
+{ "ctrl+r", app = "Zed", except = { "Terminal", "cmux" } },
 ```
 
 ### 重複
@@ -125,15 +125,17 @@ hotkeys = {
 
 ## アプリ名の書き方
 
-`app`、`only`、`except`、`inputSource` にはアプリの名前を書きます。
+`app`、`only`、`except`、`inputSource` にはアプリの名前（App Name）を書きます。書き方はどの項目でも同じです。
 
-- **`app`**: アプリのファイル名から `.app` を除いたものを書きます（例: `"Google Chrome"`、`"Visual Studio Code"`）。macOS 付属のアプリは、Finder で日本語の名前に見えてもファイル名は英語です（例: ターミナルは `"Terminal"`）。ファイル名は `ls /Applications /System/Applications /System/Applications/Utilities` で確かめられます。このようにファイル名と表示名が違うアプリでは、起動と前面化はできても、非表示とウィンドウの切り替えが働かない場合があります。
-- **`only`、`except`、`inputSource`**: 最前面アプリの名前と完全に一致するかで判定します。macOS 付属のアプリは日本語の名前になることがあります（例: `"ターミナル"`）。Chrome Beta のように別名のアプリには、その名前を書きます。
+- アプリのファイル名から `.app` を除いたものを書きます（例: `"Google Chrome"`、`"Visual Studio Code"`）。macOS 付属のアプリは、Finder で日本語の名前に見えてもファイル名は英語です（例: ターミナルは `"Terminal"`）。ファイル名は `ls /Applications /System/Applications /System/Applications/Utilities` で確かめられます。
+- 大文字小文字は区別しません。名前の一部だけでは一致しません（`"Chrome"` は Google Chrome を指しません）。
+- 起動中のアプリは、メニューバーに出る名前（表示名。例: `"ターミナル"`、Visual Studio Code なら `"Code"`）でも一致します。ただし `app` はアプリの起動にファイル名を使うため、`app` にはファイル名を書いてください。
+- 同じアプリをファイル名と表示名で書き分けると、重複（Hotkey の範囲の重なり、`inputSource` の二重指定）として検出されません。1つのアプリは1つの名前で書いてください。
 
-最前面アプリの名前は、Hammerspoon Console（メニューの **Console...**）で次を実行し、3秒以内に対象のアプリを前面にすると表示されます。
+ファイルのパスと表示名は、Hammerspoon Console（メニューの **Console...**）で次を実行し、3秒以内に対象のアプリを前面にすると表示されます。
 
 ```lua
-hs.timer.doAfter(3, function() print(hs.application.frontmostApplication():name()) end)
+hs.timer.doAfter(3, function() local app = hs.application.frontmostApplication(); print(app:path(), app:name()) end)
 ```
 
 ## inputSource（アプリごとの入力ソース）
@@ -155,7 +157,7 @@ inputSource = {
 
 | 状況 | 動作 |
 | --- | --- |
-| アプリが起動していない | 起動する |
+| アプリが起動していない | 起動する。起動できなければ、アプリ名の確認を促す表示を出す |
 | 起動しているが、ウィンドウがない | ウィンドウを開くようアプリに求める（Finder なら新しいウィンドウが開く） |
 | 今の Space にあるそのアプリのウィンドウが最前面 | アプリ全体を非表示にする |
 | 上の状態で、短い間隔（0.3 秒以内）で続けて押す | 隠さずに、今の Space の次のウィンドウへ切り替える。さらに続けて押すと、その次へ進む |

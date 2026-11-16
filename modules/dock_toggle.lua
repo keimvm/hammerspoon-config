@@ -1,35 +1,31 @@
 -- Dock Toggle。最前面アプリの Dock アイコンをクリックすると、そのアプリを非表示にする。
 -- 表示と再表示は Dock 本来の動きに任せ、ここでは隠すクリックだけを止める。
+local apps = require("modules.apps")
+local ax = require("modules.ax")
+
 local M = {}
 
 local DOCK_BUNDLE_ID = "com.apple.dock"
--- AX の各問い合わせの上限（秒）。クリックを長く待たせない。
-local AX_TIMEOUT = 0.05
 local MODIFIERS = { "cmd", "alt", "ctrl", "shift" }
 
 local tap
 local dockPid, dockElement
 local swallowMouseUp = false
 
-function M.validate(value, at)
-  if value == nil or type(value) == "boolean" then return end
-  at:add("true か false を指定してください")
-end
-
--- タイムアウトは要素ごとの設定で、取得した子要素には引き継がれない。
-local function boundedElement(element)
-  if element then return element:setTimeout(AX_TIMEOUT) end
+function M.compile(value, at)
+  if value == nil then return false end
+  return at:boolean(value) and value
 end
 
 -- Dock の要素は Dock が再起動すると無効になるため、pid が変わったら取り直す。
-local function getDockElement()
-  local dock = hs.application.get(DOCK_BUNDLE_ID)
+local function currentDockElement()
+  local dock = hs.application.applicationsForBundleID(DOCK_BUNDLE_ID)[1]
   if not dock then return nil end
 
   local pid = dock:pid()
   if pid ~= dockPid or not dockElement then
     dockPid = pid
-    dockElement = boundedElement(hs.axuielement.applicationElement(dock))
+    dockElement = ax.application(dock)
   end
   return dockElement
 end
@@ -53,30 +49,31 @@ local function bundlePath(value)
   return (path:gsub("/+$", ""))
 end
 
--- Dock のアプリのアイコンがあれば、そのアプリのバンドルのパスを返す。
+-- point にアプリの Dock アイコンがあれば、そのアプリのバンドルのパスを返す。
+-- アプリは名前でなくパスで見分ける。Dock の表示名とアプリ名が違うアプリがあるため。
 local function dockItemPathAt(point)
-  local dock = getDockElement()
+  local dock = currentDockElement()
   if not dock then return nil end
 
   -- Dock のプロセスだけを調べる。カーソルの下のアプリが応答しなくても待たされない。
-  local item = boundedElement(dock:elementAtPosition(point))
+  local item = ax.bounded(dock:elementAtPosition(point))
   if not item then return nil end
   if item:attributeValue("AXRole") ~= "AXDockItem" then return nil end
   if item:attributeValue("AXSubrole") ~= "AXApplicationDockItem" then return nil end
   return bundlePath(item:attributeValue("AXURL"))
 end
 
--- 今のウィンドウが前面に出ていれば隠す。ウィンドウがない・最小化中は Dock 本来の動きに任せる。
+-- path が最前面アプリのもので、そのウィンドウが前面に出ていれば、隠すアプリを返す。
+-- ウィンドウがない・最小化中は Dock 本来の動き（新しく開く・元に戻す）に任せる。
 local function appToHide(path)
   local app = hs.application.frontmostApplication()
-  if not (app and path and bundlePath(app:path()) == path) then return nil end
+  if not (app and path and bundlePath(apps.path(app)) == path) then return nil end
 
-  -- hs.application / hs.window の問い合わせでは、この要素の上限が使われない。
-  local element = boundedElement(hs.axuielement.applicationElement(app))
-  if not element then return nil end
-  local win = boundedElement(element:attributeValue("AXFocusedWindow"))
-  if not win or win:attributeValue("AXMinimized") ~= false then return nil end
-  if not hs.window.filter.allowedWindowRoles[win:attributeValue("AXSubrole")] then return nil end
+  -- hs.application / hs.window の問い合わせには上限を付けられないため、AX の属性で調べる。
+  local element = ax.application(app)
+  local window = element and ax.child(element, "AXFocusedWindow")
+  if not window or window:attributeValue("AXMinimized") ~= false then return nil end
+  if not hs.window.filter.allowedWindowRoles[window:attributeValue("AXSubrole")] then return nil end
   return app
 end
 
@@ -89,7 +86,8 @@ local function onMouseDown(event)
 
   -- 押下だけを止めると Dock が押されたままになるため、対応する離しも止める。
   swallowMouseUp = true
-  hs.timer.doAfter(0, function() app:hide() end)
+  -- 隠すのは eventtap のコールバックを抜けてから。
+  hs.timer.doAfter(0, function() apps.hide(app) end)
   return true
 end
 
