@@ -23,7 +23,8 @@ return {
 
     -- アプリの起動・フォーカス・非表示・ウィンドウの切り替え。
     { "ctrl+m", app = "Typora" },
-    { "ctrl+f", app = "Finder" },
+    -- { "ctrl+f", app = "Finder" },
+    { "ctrl+f", app = "FileOS" },
     { "ctrl+o", app = "Microsoft Outlook" },
     { "ctrl+t", app = "cmux" },
     { "ctrl+r", app = "Zed" },
