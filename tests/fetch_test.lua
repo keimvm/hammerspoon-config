@@ -606,6 +606,47 @@ test.test("持ち帰るキーの修飾キーが離れるまで待ち、連打し
   state.finished()
 end)
 
+test.test("持ち帰るキーを変更しても修飾キーを離した後にだけコピーし、1回貼り付ける", function()
+  for _, modifier in ipairs({ "alt", "shift", "ctrl" }) do
+    local state, target, source = boot(modifier .. "+u")
+    state.depart()
+    state.mods = { [modifier] = true }
+    state.take()
+    state.tick(0.3)
+    test.equal(0, #state.keyStrokes, modifier .. " を押したままコピーしない")
+
+    state.mods = {}
+    state.tick()
+    test.equal(1, #state.keyStrokes)
+    test.equal(source, state.keyStrokes[1].application)
+    test.equal("cmd", table.concat(state.keyStrokes[1].mods, "+"))
+    test.equal("c", state.keyStrokes[1].key)
+    state.pasteboardChangeCount = 1
+    state.tick()
+    state.activate(target)
+    state.drain()
+    state.finished()
+    test.equal(2, #state.keyStrokes)
+    test.equal("🍏中後尾", target.ax.AXFocusedUIElement.text)
+  end
+end)
+
+test.test("持ち帰り開始後に fn を押し続けると、コピーを送らず予約を解除する", function()
+  local state, target = boot()
+  state.depart()
+  state.take()
+  -- fn は Hotkey の一部ではなく、⌘C の後、実際にコピーを送る前に押す。
+  state.mods = { fn = true }
+  state.tick(0.1)
+  test.equal(0, #state.keyStrokes)
+  test.equal(true, state.key.enabled)
+  state.tick(1.5)
+  state.finished()
+  test.equal(0, #state.keyStrokes)
+  test.equal("🍏📍後尾", target.ax.AXFocusedUIElement.text)
+  test.contains(state.alerts[1], "キーが押されたまま")
+end)
+
 test.test("復帰直後だけ取得できない入力欄と選択範囲は、期限内に戻れば貼り付ける", function()
   local state, target = boot()
   state.depart()

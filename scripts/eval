@@ -1,0 +1,60 @@
+#!/bin/sh
+# 同じ評価器で、作業中の検証ツールと指定したコミットの検証ツールを比較する。
+set -eu
+
+temp_root=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
+root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$root"
+ref=
+if [ "${1:-}" = --ref ] && [ "$#" -ge 2 ]; then
+  ref=$(git rev-parse --verify --end-of-options "$2^{commit}")
+  shift 2
+fi
+keep=0
+if [ "${1:-}" = --keep ]; then
+  keep=1
+  shift
+fi
+if [ "$#" -gt 1 ] || [ "$#" -lt "$keep" ] || [ "${1:-}" = --ref ]; then
+  echo "usage: ./scripts/eval [--ref COMMIT] [[--keep] CASE]" >&2
+  exit 2
+fi
+
+tmp=$(mktemp -d "$temp_root/hammerspoon-eval.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$tmp/base"
+if [ -n "$ref" ]; then
+  git archive -o "$tmp/base.tar" "$ref"
+  tar -xf "$tmp/base.tar" -C "$tmp/base"
+else
+  cp -R init.lua config.lua modules tests scripts README.md "$tmp/base/"
+  if [ "$keep" -eq 1 ]; then
+    # 作業手順も含める。エージェントの個人設定や他の Skill は持ち込まない。
+    cp -R .gitignore AGENTS.md CLAUDE.md CONTEXT.md docs evals "$tmp/base/"
+    mkdir -p "$tmp/base/.agents/skills" "$tmp/base/.claude/skills"
+    cp -R .agents/skills/hammerspoon-verify "$tmp/base/.agents/skills/"
+    cp -P .claude/skills/hammerspoon-verify "$tmp/base/.claude/skills/"
+  fi
+fi
+
+# 呼び出し元の index、フック、署名設定を実験用リポジトリに持ち込まない。
+unset $(git rev-parse --local-env-vars)
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 TMPDIR="$tmp"
+cd "$tmp"
+if [ -n "$(find base -type l ! -path 'base/.claude/skills/hammerspoon-verify' -print)" ]; then
+  echo "評価対象のシンボリックリンクは編集できません" >&2
+  exit 2
+fi
+git init -q --template= base
+git -C base add -f .
+git -C base -c user.name=Eval -c user.email=eval@example.invalid commit -qm base
+result=0
+lua -E "$root/evals/run.lua" "$@" || result=$?
+if [ "$keep" -eq 1 ] && [ -d case1 ]; then
+  # 選んだ1ケースだけを残し、比較用のコピーやログは通常どおり破棄する。
+  sample=$(mktemp -d "$temp_root/hammerspoon-case.XXXXXXXX")
+  mv case1 "$sample/repo"
+  echo "作業コピー $(cd "$sample/repo" && pwd -P)"
+fi
+exit "$result"

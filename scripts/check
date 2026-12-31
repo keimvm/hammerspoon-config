@@ -2,19 +2,67 @@
 
 set -eu
 
+TMPDIR=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
+export TMPDIR
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
 
+if [ "$#" -eq 1 ] && [ "$1" = --staged ]; then
+  # git add -N の空ファイルを含めず、コミットされる内容で検証スクリプト自体も実行する。
+  tmp=$(mktemp -d "$TMPDIR/hammerspoon-staged.XXXXXXXX")
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  (
+    cp "$(git rev-parse --git-path index)" "$tmp/index"
+    export GIT_INDEX_FILE="$tmp/index"
+    git diff --cached --check
+    tree=$(git write-tree)
+    git archive -o "$tmp/tree.tar" "$tree"
+    unset $(git rev-parse --local-env-vars)
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 TMPDIR="$tmp"
+    git init -q --template= "$tmp/tree"
+    cd "$tmp/tree"
+    tar -xf ../tree.tar
+    git add -f .
+    echo "ステージの内容を検証します"
+    ./scripts/check
+  )
+  exit 0
+elif [ "$#" -ne 0 ]; then
+  echo "usage: ./scripts/check [--staged]" >&2
+  exit 2
+fi
+
 luac -p init.lua config.lua modules/*.lua tests/*.lua tests/support/*.lua
 
-# Hammerspoon が読み込むファイルは、Git に含め忘れると別の環境で再現できない。
-for file in init.lua config.lua modules/*.lua; do
-  if ! git ls-files --error-unmatch "$file" >/dev/null 2>&1; then
-    echo "untracked production Lua file: $file" >&2
-    exit 1
-  fi
-done
+# 追加漏れがあってもテストまで実行し、一度の検証で両方の問題を知らせる。
+untracked=$(git ls-files --others -- init.lua config.lua 'modules/*.lua')
+intent=$(git diff-files --name-only --diff-filter=A -- init.lua config.lua 'modules/*.lua')
+if [ -n "$untracked$intent" ]; then
+  echo "コミット対象にない Lua ファイルがあります（git add -N を含む）" >&2
+  printf '%s\n' "$untracked" "$intent" | sed '/^$/d' >&2
+fi
 
-lua tests/run.lua
+# 一時的な require("hs.ipc") や設定の誤りで、起動に依存するテストが一斉に失敗する前に原因を出す。
+lua -E - <<'LUA'
+package.path = "./?.lua;./?/init.lua;" .. package.path
+local _, state = require("tests.support.fake_hs").install()
+dofile("init.lua")
+-- 画面表示は件数を省略するので、Console 向けのエラーをすべて出す。
+local failed = false
+for _, entry in ipairs(state.logs) do
+  if entry.level == "error" then
+    io.stderr:write(entry.message, "\n")
+    failed = true
+  end
+end
+if failed then os.exit(1) end
+LUA
 
+lua -E tests/run.lua --quiet
+
+if [ -n "$untracked$intent" ]; then
+  echo "Lua のテストは成功しましたが、実装ファイルの追加漏れで検証に失敗しました" >&2
+  exit 1
+fi
 echo "Automated Verification passed."

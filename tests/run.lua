@@ -1,13 +1,15 @@
 package.path = "./?.lua;./?/init.lua;" .. package.path
 
--- 引数がなければ tests/*_test.lua をすべて実行する。
+-- ファイルを指定しなければ tests/*_test.lua をすべて実行する。
+local quiet = arg[1] == "--quiet"
+if quiet then table.remove(arg, 1) end
 local testFiles = {}
 if arg[1] then
   testFiles = { arg[1] }
 else
   local listing = assert(io.popen("ls tests/*_test.lua"))
   for file in listing:lines() do table.insert(testFiles, file) end
-  listing:close()
+  assert(listing:close())
 end
 
 for _, file in ipairs(testFiles) do
@@ -15,4 +17,5 @@ for _, file in ipairs(testFiles) do
 end
 
 local test = require("tests.test_helper")
-if not test.run() then os.exit(1) end
+assert(#test.cases > 0, "実行対象のテストがありません")
+if not test.run(quiet) then os.exit(1) end

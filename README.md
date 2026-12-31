@@ -94,7 +94,7 @@ Caps Lock を押しながら `;` を押します（`remap` を削除した場合
 | Caps Lock + `H` / `D` | 左の1文字を削除 / 右の1文字を削除 |
 | `F5` | `⌘R`（ブラウザの再読み込みなど）を1回送る |
 | Caps Lock + `M` | Typora に切り替える |
-| Caps Lock + `F` | Finder に切り替える |
+| Caps Lock + `F` | FileOS に切り替える |
 | Caps Lock + `O` | Microsoft Outlook に切り替える |
 | Caps Lock + `T` | cmux に切り替える |
 | Caps Lock + `R` | Zed に切り替える |
@@ -205,7 +205,8 @@ hidutil property --set '{"UserKeyMapping":[]}'
 | [docs/verification.md](docs/verification.md) | 検証手順。変更後の自動検証と実機確認 |
 | [docs/design.md](docs/design.md) | 設計。構成、原則、設計判断 |
 | [CONTEXT.md](CONTEXT.md) | 用語集 |
-| [AGENTS.md](AGENTS.md) | AI エージェント向けの作業の決まり |
+| [AGENTS.md](AGENTS.md)、[CLAUDE.md](CLAUDE.md) | AI エージェント向けの作業の決まり |
+| [Evals](evals/README.md) | 過去に手戻りを招いた状況を一時リポジトリで再現する評価 |
 
 ## 開発する
 
@@ -222,8 +223,9 @@ hidutil property --set '{"UserKeyMapping":[]}'
 
    ```bash
    ./scripts/check
+   git diff --check
    ```
 
 4. [検証手順](docs/verification.md) に沿って、変更した操作を実機で確かめます。
 
-起動テストは同梱の `config.lua` の割り当てを前提にしています。`config.lua` の割り当てを変えた場合は、[tests/init_test.lua](tests/init_test.lua) も合わせて更新してください。
+起動テストには同梱の割り当てを確かめる項目があります。手元に個人用の変更があるときは、`./scripts/check --staged` で次のコミットに含む内容だけを検証できます。詳しくは[自動検証](docs/verification.md#自動検証)を参照してください。

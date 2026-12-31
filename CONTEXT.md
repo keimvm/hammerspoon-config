@@ -74,3 +74,8 @@ _Avoid_: Cut and paste, file cut
 **Timer**:
 `timer` Command から開始する、同時に1本だけの one-shot countdown。
 _Avoid_: Pomodoro, alarm, reminder
+
+## 検証
+
+**Evals**
+過去の手戻りやその類例を一時リポジトリで再現し、検証ツールや自動テストが問題を検出できるかを評価する。たとえば意図的に登録を1件落とした場合、起動テストがその漏れを検出すれば評価は合格となる。

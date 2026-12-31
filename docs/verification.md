@@ -11,11 +11,13 @@
 git diff --check
 ```
 
-`./scripts/check` は Lua の構文、`init.lua`・`config.lua`・`modules/*.lua` が Git で追跡されていること、fake `hs` による挙動のテスト（`tests/*_test.lua` のすべて）を確かめます。Hammerspoon には接続せず、実際のキー変換やアプリ操作は行いません。`git diff --check` は差分の空白の誤りなどを確かめます。
+`./scripts/check` は Lua の構文と実装ファイルの追跡状態を調べます。次に fake `hs` で `init.lua` を一度起動し、設定やモジュールを読み込めなければ、その原因を示して止まります。起動できれば `tests/*_test.lua` のすべてを実行します。Hammerspoon には接続しません。
 
-1つのテストファイルだけを実行するときは `lua tests/run.lua tests/hotkeys_test.lua` のように指定します。
+- 手元の `init.lua`、`config.lua`、`modules/*.lua` が未追跡または `git add -N` の状態なら、テストが通っても検証全体は失敗します。確認のためにファイルをステージする必要はありません。
+- `git diff --check` は未ステージの差分の空白を調べます。コミット前は `git diff --cached` で対象を確認し、`./scripts/check --staged` を実行します。ステージ済みの差分の空白を調べ、次のコミットに入る内容を一時ディレクトリに展開して、その版の `scripts/check` を実行します。何もステージしていなければ現在のコミットが対象です。
+- 成功したテスト名も見るには `lua tests/run.lua`、1ファイルだけなら `lua tests/run.lua tests/hotkeys_test.lua` を実行します。検証ツールやテストの検出力を変更したら、[Evals](../evals/README.md) で失敗を取りこぼさないか確かめます。
 
-[init_test.lua](../tests/init_test.lua) は、登録した Hotkey の件数と再読み込み通知の件数を `config.lua` の設定件数と照合します。`⌃G` で Google Chrome に切り替えるなど、テストが個別に確認する割り当てを変えたときは、テストも合わせて更新してください。
+[init_test.lua](../tests/init_test.lua) は、登録した Hotkey の件数と再読み込み通知の件数を `config.lua` の設定件数と照合します。個人用の割り当てで失敗した場合は、まず同梱版との違いを切り分けます。`⌃G` で Google Chrome に切り替えるなど、個別に確認する割り当てを同梱版でも変えたときは、テストと README も更新してください。
 
 | 対象 | 主な確認内容 | テスト |
 | --- | --- | --- |
@@ -35,7 +37,7 @@ git diff --check
 
 自動検証が通ったら、変更した機能と、その影響を受ける機能の項目を実施します。文書だけの変更では、リンク先と記載内容が実装と合っているかを確かめます。
 
-最初に Hammerspoon のメニューから **Reload Config** を実行し、エラーの表示がないことを確認します。以下は [config.lua](../config.lua) の初期設定を前提としています。割り当てを変更している場合は読み替えてください。一時的に変更する値は控えておき、検証後に元へ戻します。
+最初に Hammerspoon Console で `hs.configdir` を確認し、変更した版を実機が読むか確かめます。別の worktree のまま普段の設定を再読み込みしても、その変更は確認できません。対象が合っていればメニューの **Reload Config** を実行し、エラーの表示がないことを確認します。以下は [config.lua](../config.lua) の初期設定を前提としています。割り当てを変更している場合は読み替えてください。一時的に変更する値は控えておき、検証後に元へ戻します。
 
 ### Config Preflight と Safe Reload
 
