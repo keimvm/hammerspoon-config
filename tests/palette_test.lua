@@ -46,6 +46,8 @@ test.test("コマンドパレットは設定の Hotkey を記号つきで一覧�
   test.equal("↑ を送る", chooser.currentChoices[1].text)
   test.equal("⌃I", chooser.currentChoices[1].subText)
   test.equal("⌃M", rowFor(chooser, "Typora に切り替え").subText)
+  test.equal("⌃V", rowFor(chooser, "貼り付けを予約・解除").subText)
+  test.equal("⌘C · 予約中のみ", rowFor(chooser, "選択したものを持ち帰る").subText)
   test.equal("F5", rowFor(chooser, "⌘R を送る").subText)
   test.equal("⌘D · Google Chrome のみ", rowFor(chooser, "⌘D を無効化").subText)
   test.equal("⌃P", rowFor(chooser, "タイマー").subText)

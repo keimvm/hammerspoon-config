@@ -33,7 +33,7 @@ inputSource.start(plan.inputSource)
 dockToggle.start(plan.dockToggle)
 palette.use(bound)
 
--- 開始時に現在の最前面アプリを知らせるため、購読する機能（Scope つきの Hotkey と Input Source）より後に始める。
+-- 開始時に現在の最前面アプリを知らせるため、購読する機能をすべて登録してから始める。
 frontmost.start()
 
 if #failures > 0 then

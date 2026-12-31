@@ -67,6 +67,31 @@ test.test("init.lua の既定の Hotkey は矢印・アプリ切り替え・タ�
   test.equal(true, state.choosers[1].visible)
 end)
 
+test.test("同梱の設定では Ctrl+V で予約し、予約前は Cmd+C と Option+V を占有しない", function()
+  local _, state = boot()
+  test.equal(nil, hotkeyFor(state, "v", { "alt" }))
+  test.equal(true, hotkeyFor(state, "v", { "ctrl" }).enabled)
+  hotkeyFor(state, "v", { "ctrl" }).pressedFn()
+  test.contains(state.alerts[1], "カーソル位置")
+  test.equal(0, #state.launchedApps)
+  test.equal(false, hotkeyFor(state, "c", { "cmd" }).enabled)
+
+  -- 予約にアプリ別のキーを割り当てず、設定済みのアプリ切り替えをそのまま使える。
+  local chord = require("modules.chord")
+  local launched = 0
+  for _, binding in ipairs(configuredHotkeys()) do
+    if binding.app then
+      local shortcut = assert(chord.parse(binding[1]))
+      if #shortcut.mods == 1 and shortcut.mods[1] == "ctrl" then
+        test.equal(nil, hotkeyFor(state, shortcut.key, { "alt" }))
+      end
+      hotkeyFor(state, shortcut.key, shortcut.mods).pressedFn()
+      launched = launched + 1
+      test.equal(binding.app, state.launchedApps[launched])
+    end
+  end
+end)
+
 test.test("init.lua は Google Chrome が最前面の間だけ cmd+d を無効にする", function()
   local _, state = boot()
   local blocker = hotkeyFor(state, "d", { "cmd" })

@@ -253,4 +253,10 @@ function M.toggleOrCycle(name)
   focus(app, returnTarget(app, preferred).window)
 end
 
+-- 持ち帰るときは候補を選び直さず、予約したウィンドウにだけ戻る。
+function M.returnTo(app, window)
+  settlePendingHide(app:bundleID() or app:name())
+  focus(app, window)
+end
+
 return M

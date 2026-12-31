@@ -125,6 +125,38 @@ test.test("Config Preflight は番号が飛んだ Hotkey のリストを拒否�
   expectProblem(problems, "hotkeys: { ... } に順に並べたリストで指定してください")
 end)
 
+test.test("予約キーと持ち帰るキーを普通の Hotkey と合わせて検証する", function()
+  local plan, problems = loadPreflight().compile({ hotkeys = {
+    { "ctrl+v", reservePaste = true },
+    { "cmd+c", bringBack = true },
+  } })
+  test.truthy(plan, table.concat(problems, "\n"))
+  test.equal("reservePaste", plan.hotkeys[1].action)
+  test.equal("bringBack", plan.hotkeys[2].action)
+
+  expectProblem(problemsFor({ hotkeys = { { "ctrl+v", reservePaste = true } } }), "bringBack")
+  expectProblem(problemsFor({ hotkeys = { { "cmd+c", bringBack = true } } }), "reservePaste")
+  local invalid = problemsFor({ hotkeys = {
+    { "ctrl+v", reservePaste = "cmux" },
+    { "alt+g", reservePaste = true, app = "Safari" },
+    { "cmd+c", bringBack = "yes" },
+    { "ctrl+x", bringBack = true, only = "Finder" },
+  } })
+  expectProblem(invalid, "hotkeys[1].reservePaste: reservePaste = true")
+  expectProblem(invalid, "動作は1つだけ")
+  expectProblem(invalid, "bringBack = true")
+  expectProblem(invalid, "only / except")
+
+  local conflicts = problemsFor({ hotkeys = {
+    { "ctrl+v", reservePaste = true }, { "control+V", app = "Safari" },
+    { "cmd+c", bringBack = true }, { "⌘+C", run = "timer" },
+    { "ctrl+y", bringBack = true },
+  } })
+  expectProblem(conflicts, "⌃V は hotkeys[1] と重複")
+  expectProblem(conflicts, "⌘C は hotkeys[3] と重複")
+  expectProblem(conflicts, "bringBack は1つ")
+end)
+
 test.test("Config Preflight はテンキーの加算キーを Hotkey と send に使える", function()
   local problems = problemsFor({ hotkeys = {
     { "ctrl+pad+", send = "pad+" },

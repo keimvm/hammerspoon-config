@@ -1,0 +1,1042 @@
+local test = require("tests.test_helper")
+local fakeHs = require("tests.support.fake_hs")
+
+-- AX の範囲は UTF-16 単位。テスト中の入力欄も 📍 や 🍏 を2単位で扱う。
+local function byteIndex(text, offset)
+  for pos, code in utf8.codes(text) do
+    if offset == 0 then return pos end
+    offset = offset - (code > 0xffff and 2 or 1)
+  end
+  if offset == 0 then return #text + 1 end
+end
+
+local function replace(field, text)
+  local r = field.AXSelectedTextRange
+  local first = assert(byteIndex(field.text, r.location))
+  local after = assert(byteIndex(field.text, r.location + r.length))
+  field.text = field.text:sub(1, first - 1) .. text .. field.text:sub(after)
+  local size = 0
+  for _, code in utf8.codes(text) do size = size + (code > 0xffff and 2 or 1) end
+  if field.AXNumberOfCharacters then
+    field.AXNumberOfCharacters = field.AXNumberOfCharacters + size - r.length
+  end
+  field.AXSelectedTextRange = { location = r.location + size, length = 0 }
+end
+
+local function element(attributes)
+  function attributes:setTimeout(value) self.timeout = value; return self end
+  function attributes:isValid() return not self.invalid end
+  function attributes:attributeValue(name)
+    test.equal(0.05, self.timeout)
+    test.truthy(name ~= "AXValue" and name ~= "AXSelectedText", "入力欄全体や選択した文章を読まない")
+    return self[name]
+  end
+  function attributes:isAttributeSettable(name)
+    test.equal("AXSelectedTextRange", name)
+    return not self.readOnly
+  end
+  function attributes:parameterizedAttributeNames()
+    return self.noString and {} or { "AXStringForRange" }
+  end
+  function attributes:parameterizedAttributeValue(name, range)
+    test.equal(0.05, self.timeout)
+    test.equal("AXStringForRange", name)
+    if range == self.AXSelectedTextRange and range.length > 0 then
+      self.original = { location = range.location, length = range.length }
+    end
+    local selected = self.original and range.length == self.original.length
+      and (range.location == self.original.location or range.location == self.original.location + 2)
+    test.truthy(range.length == 2 or selected, "ピンと明示的に選択した範囲だけを照合する")
+    if self.noString then return nil end
+    local first = byteIndex(self.text, range.location)
+    local after = byteIndex(self.text, range.location + range.length)
+    if first and after then return self.text:sub(first, after - 1) end
+  end
+  function attributes:setAttributeValue(name, range)
+    test.equal(0.05, self.timeout)
+    test.equal("AXSelectedTextRange", name)
+    if self.setFailure then return nil end
+    if self.ignoreSelection then return self end
+    local function apply() self.AXSelectedTextRange = { location = range.location, length = range.length } end
+    if self.deferSelection then self.apply = apply else apply() end
+    return self
+  end
+  return attributes
+end
+
+local function app(name, id)
+  local window = fakeHs.window(id)
+  local a = fakeHs.app(name, { windows = { window }, focusedWindow = window })
+  function a:isRunning() return not self.quit end
+  local axWindow = element({ AXDocument = "file:///example" })
+  function axWindow:asHSWindow() return window end
+  a.ax = element({
+    AXFocusedWindow = axWindow,
+    AXFocusedUIElement = element({
+      AXRole = "AXTextArea", AXEnabled = true, text = "🍏後尾",
+      AXSelectedTextRange = { location = 2, length = 0 }, AXNumberOfCharacters = 4,
+    }),
+  })
+  return a
+end
+
+local function boot(returnChord)
+  local hs, state = fakeHs.install()
+  local target, source, other = app("Writer", 1), app("Source", 2), app("Other", 3)
+  state.applications = { Writer = target, Source = source, Other = other }
+  state.frontmostApplication = target
+  state.contentTypes = { { "public.utf8-plain-text" } }
+  state.inputSource = "kana"
+  hs.axuielement.applicationElement = function(a) return a.ax end
+  local fingerprints = {}
+  hs.hash = { SHA256 = function(text)
+    fingerprints[text] = fingerprints[text] or {}
+    return fingerprints[text]
+  end }
+  hs.pasteboard.allContentTypes = function() return state.contentTypes end
+  hs.eventtap.isSecureInputEnabled = function() return state.secure or false end
+  hs.eventtap.checkKeyboardModifiers = function() return state.mods or {} end
+  hs.eventtap.event.types.keyDown = "keyDown"
+  hs.keycodes.currentSourceID = function(value)
+    if not value then return state.inputSource end
+    state.inputSource = value
+    return true
+  end
+
+  state.typed = {}
+  hs.eventtap.event.newKeyEvent = function(_, _, down)
+    local event = {}
+    function event:setUnicodeString(text) self.text = text; return self end
+    function event:post(dest)
+      test.equal(target, dest)
+      test.equal(target, state.frontmostApplication)
+      test.equal("📍", self.text)
+      if down then
+        table.insert(state.typed, self.text)
+        local f = target.ax.AXFocusedUIElement
+        test.equal(0, f.AXSelectedTextRange.length, "元の選択範囲を入力で消さない")
+        local function typePin() replace(f, self.text) end
+        if state.deferPin then state.insert = typePin else typePin() end
+      end
+    end
+    return event
+  end
+  local keyStroke = hs.eventtap.keyStroke
+  hs.eventtap.keyStroke = function(mods, key, delay, dest)
+    keyStroke(mods, key, delay, dest)
+    if key == "v" or key == "delete" then
+      test.equal(target, dest)
+      test.equal(target, state.frontmostApplication)
+      local f = target.ax.AXFocusedUIElement
+      local range = f.AXSelectedTextRange
+      test.truthy(range.length >= 2)
+      test.equal("📍", f:parameterizedAttributeValue("AXStringForRange", { location = range.location, length = 2 }))
+      if key == "delete" then test.equal(2, range.length) end
+      replace(f, key == "delete" and "" or "中")
+    end
+  end
+
+  local watcher = { systemWillSleep = 1, screensDidLock = 2, sessionDidResignActive = 3 }
+  hs.caffeinate = { watcher = watcher }
+  function watcher.new(fn)
+    state.sleep = { callback = fn }
+    function state.sleep:start() self.active = true; return self end
+    function state.sleep:stop() self.active = false end
+    return state.sleep
+  end
+
+  assert(loadfile("init.lua"))({ hotkeys = {
+    { "ctrl+v", reservePaste = true },
+    { "ctrl+g", app = "Other" },
+    { returnChord or "cmd+c", bringBack = true },
+  } })
+  state.toggle = state.hotkeys[1].pressedFn
+  state.take = state.hotkeys[3].pressedFn
+  state.key = state.hotkeys[3]
+  function state.tick(seconds)
+    state.now = state.now + (seconds or 0.02)
+    local timer = state.timers[#state.timers]
+    if timer and timer.running then timer.callback() end
+  end
+  function state.drain()
+    for _ = 1, 5 do state.tick() end
+  end
+  function state.reserve()
+    state.toggle()
+    state.drain()
+  end
+  function state.depart()
+    state.reserve()
+    test.equal(0, source.focused.focusCount)
+    test.equal(target, state.frontmostApplication)
+    test.equal(0, #state.launchedApps)
+    state.activate(source)
+    test.equal(true, state.key.enabled)
+  end
+  function state.copy()
+    state.take()
+    state.tick()
+    test.equal("c", state.keyStrokes[1].key)
+    test.equal(source, state.keyStrokes[1].application)
+    state.pasteboardChangeCount = state.pasteboardChangeCount + 1
+    state.tick()
+  end
+  function state.finished()
+    test.equal(false, state.key.enabled)
+    test.equal(true, state.menubars[1].deleted)
+    test.equal(false, state.sleep.active)
+    for _, tap in ipairs(state.eventtaps) do test.equal(false, tap.started) end
+    for _, timer in ipairs(state.timers) do test.equal(false, timer.running) end
+  end
+  return state, target, source, other
+end
+
+test.test("Ctrl+V で本文にピンを1つ入力し、移動先の Cmd+C でそのピンだけを置き換える", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  test.equal(false, state.key.enabled)
+  state.depart()
+  test.equal("🍏📍後尾", f.text)
+  test.equal(1, #state.typed)
+  test.equal(0, state.pasteboardChangeCount)
+  test.equal(0, #state.keyStrokes)
+  test.contains(state.menubars[1].title, "Writer")
+  test.contains(state.menubars[1].title, "⌘C")
+  state.tick(180)
+  test.equal(true, state.key.enabled)
+  state.copy()
+  test.equal(1, target.focused.focusCount)
+  test.equal(1, #state.keyStrokes, "前面化が済むまでは貼らない")
+  state.activate(target)
+  state.drain()
+  state.finished()
+  test.equal(2, #state.keyStrokes)
+  test.equal("cmd", state.keyStrokes[2].mods[1])
+  test.equal("v", state.keyStrokes[2].key)
+  test.equal(target, state.keyStrokes[2].application)
+  test.equal("🍏中後尾", f.text)
+  test.equal(0, #state.alerts)
+end)
+
+test.test("ピンの直後に書き足してから別のアプリでコピーすると、追記を残してピンだけが置き換わる", function()
+  for _, text in ipairs({ "字", "を調べて。", "の続き\n🍎と📍" }) do
+    local state, target, source = boot()
+    local f = target.ax.AXFocusedUIElement
+    state.reserve()
+    replace(f, text)
+    state.activate(source)
+    state.copy()
+    state.activate(target)
+    state.drain()
+    state.finished()
+    test.equal("🍏中" .. text .. "後尾", f.text)
+    test.equal(2, #state.keyStrokes)
+    test.equal(0, #state.alerts)
+  end
+end)
+
+test.test("ピンを確認する前に続けて入力しても、動いたカーソルに追記分を含めて照合する", function()
+  local state, target, source = boot()
+  local f = target.ax.AXFocusedUIElement
+  state.toggle()
+  replace(f, "の続き🍎")
+  state.activate(source)
+  state.take()
+  state.drain()
+  test.equal(1, #state.keyStrokes)
+  state.pasteboardChangeCount = 1
+  state.tick()
+  state.activate(target)
+  state.drain()
+  state.finished()
+  test.equal("🍏中の続き🍎後尾", f.text)
+end)
+
+test.test("選択範囲の先頭にピンを入れた後で追記したら、追記も元の範囲も巻き込まない", function()
+  for _, cancel in ipairs({ false, true }) do
+    local state, target, source = boot()
+    local f = target.ax.AXFocusedUIElement
+    f.AXSelectedTextRange.length = 2
+    state.reserve()
+    replace(f, "続")
+    state.activate(source)
+    if cancel then state.toggle() else state.copy() end
+    state.activate(target)
+    state.drain()
+    state.finished()
+    test.equal(cancel and "🍏続後尾" or "🍏中続後尾", f.text)
+    test.equal(0, f.AXSelectedTextRange.length)
+  end
+end)
+
+test.test("追記後にその場で取り消しても、手動で戻ってもピンだけを消す", function()
+  for _, manual in ipairs({ true, false }) do
+    local state, target, source = boot()
+    local f = target.ax.AXFocusedUIElement
+    state.reserve()
+    replace(f, "の続き")
+    if manual then
+      state.activate(source)
+      state.activate(target)
+    else
+      state.toggle()
+    end
+    state.drain()
+    state.finished()
+    test.equal("🍏の続き後尾", f.text)
+    test.equal("delete", state.keyStrokes[1].key)
+  end
+end)
+
+test.test("予約中の追記と違い、自動復帰が始まってから本文が増えたときは貼らない", function()
+  local state, target, source = boot()
+  local f = target.ax.AXFocusedUIElement
+  state.reserve()
+  replace(f, "続き")
+  state.activate(source)
+  state.copy()
+  replace(f, "変更")
+  state.activate(target)
+  state.drain()
+  state.finished()
+  test.equal(1, #state.keyStrokes)
+  test.equal("🍏📍続き変更後尾", f.text)
+end)
+
+test.test("文字数が取得できない入力欄でも、追記後はピン以外を消さない", function()
+  local state, target, source = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.AXNumberOfCharacters, f.AXSelectedTextRange.length = nil, 2
+  state.reserve()
+  replace(f, "続き")
+  state.activate(source)
+  state.copy()
+  state.activate(target)
+  state.drain()
+  state.finished()
+  test.equal("🍏中続き後尾", f.text)
+end)
+
+test.test("元から隣にあったピンが削除したピンの位置に繰り上がっても置き換えない", function()
+  local state, target, source = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.text = "🍏📍"
+  state.reserve()
+  f.AXSelectedTextRange = { location = 2, length = 2 }
+  replace(f, "")
+  state.activate(source)
+  state.copy()
+  state.activate(target)
+  state.drain()
+  state.finished()
+  test.equal("🍏📍", f.text)
+  test.equal(1, #state.keyStrokes)
+end)
+
+test.test("選択していた文章は予約時には残し、持ち帰った時点で置き換える", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.AXSelectedTextRange.length = 1
+  state.depart()
+  test.equal("🍏📍後尾", f.text)
+  state.copy()
+  state.activate(target)
+  state.drain()
+  test.equal("🍏中尾", f.text)
+  state.finished()
+end)
+
+test.test("以前からあるピンは両側にあっても変更しない", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.text = "📍📍"
+  state.depart()
+  test.equal("📍📍📍", f.text)
+  state.copy()
+  state.activate(target)
+  state.drain()
+  test.equal("📍中📍", f.text)
+  state.finished()
+end)
+
+test.test("移動前も移動後も時間制限がなく、コピー以外の変更や寄り道で予約は動かない", function()
+  local state, target, source, other = boot("alt+u")
+  state.reserve()
+  state.tick(180)
+  test.equal(target, state.frontmostApplication)
+  test.equal(0, #state.launchedApps)
+  test.equal(0, source.focused.focusCount)
+  for _, tap in ipairs(state.eventtaps) do test.equal(false, tap.started) end
+  state.hotkeys[2].pressedFn()
+  state.activate(other)
+  state.pasteboardChangeCount = 10
+  state.tick(180)
+  state.activate(source)
+  test.equal(1, #state.menubars)
+  test.contains(state.menubars[1].title, "⌥U")
+  test.equal(0, #state.keyStrokes)
+  state.copy()
+  state.activate(target)
+  state.drain()
+  test.equal(target, state.keyStrokes[2].application)
+  state.finished()
+end)
+
+test.test("入力反映の遅い欄もピンは一度だけ入力し、範囲の反映を確認してから貼る", function()
+  local state, target, source = boot()
+  local f = target.ax.AXFocusedUIElement
+  state.deferPin = true
+  state.reserve()
+  state.tick(0.15)
+  state.insert()
+  state.tick()
+  state.activate(source)
+  state.copy()
+  f.deferSelection = true
+  state.activate(target)
+  state.drain()
+  test.equal(1, #state.keyStrokes)
+  test.equal(1, #state.typed)
+  f.apply()
+  state.drain()
+  test.equal("🍏中後尾", f.text)
+  state.finished()
+end)
+
+test.test("ピンが入力されなかったとき、既存のピンだけを見て成功としない", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.text = "🍏📍"
+  state.deferPin = true
+  state.reserve()
+  state.tick(2)
+  state.finished()
+  test.equal("🍏📍", f.text)
+  test.equal(0, #state.keyStrokes)
+end)
+
+test.test("入力欄の確認中にセキュア入力へ変わったらピンを送らない", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  local read = f.attributeValue
+  function f:attributeValue(name)
+    if name == "AXNumberOfCharacters" then state.secure = true end
+    return read(self, name)
+  end
+  state.reserve()
+  test.equal(0, #state.typed)
+  state.finished()
+end)
+
+test.test("ピンの入力中に他のテキストも増えたときは、元の範囲とみなさない", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.AXSelectedTextRange.length = 1
+  state.toggle()
+  f.text = "🍏📍追加後尾"
+  f.AXNumberOfCharacters = 8
+  state.tick()
+  state.tick(2)
+  state.finished()
+  test.equal(0, #state.keyStrokes)
+  test.equal("🍏📍追加後尾", f.text)
+end)
+
+test.test("ピンの入力直後に取り消しても、反映を待って今回のピンだけを削除する", function()
+  local state, target = boot()
+  state.deferPin = true
+  state.toggle()
+  state.toggle()
+  state.insert()
+  state.drain()
+  test.equal("🍏後尾", target.ax.AXFocusedUIElement.text)
+  test.equal(1, #state.typed)
+  state.finished()
+end)
+
+test.test("ピンの反映が遅れても移動先で押した最初の Cmd+C を取りこぼさない", function()
+  local state, target, source = boot()
+  state.deferPin = true
+  state.toggle()
+  state.activate(source)
+  state.take()
+  state.insert()
+  state.drain()
+  test.equal(1, #state.keyStrokes)
+  test.equal(source, state.keyStrokes[1].application)
+  state.pasteboardChangeCount = 1
+  state.tick()
+  state.activate(target)
+  state.drain()
+  test.equal("🍏中後尾", target.ax.AXFocusedUIElement.text)
+  state.finished()
+end)
+
+test.test("カーソルだけが移動しても、移動先には貼らずにピンを選び直す", function()
+  local state, target = boot()
+  state.depart()
+  target.ax.AXFocusedUIElement.AXSelectedTextRange.location = 0
+  state.copy()
+  state.activate(target)
+  state.drain()
+  test.equal("🍏中後尾", target.ax.AXFocusedUIElement.text)
+  state.finished()
+end)
+
+test.test("選択を解除できないときは、元の選択範囲にピンを上書きしない", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.AXSelectedTextRange.length, f.ignoreSelection = 1, true
+  state.reserve()
+  state.tick(2)
+  test.equal("🍏後尾", f.text)
+  test.equal(0, #state.typed)
+  test.equal(false, state.key.enabled)
+end)
+
+test.test("持ち帰るときはアプリの英数キーを送らず、予約時の入力ソースを優先する", function()
+  local state, target, source = boot()
+  require("modules.input_source").start({ writer = 0x66 })
+  state.depart()
+  state.inputSource = "eisu"
+  state.copy()
+  state.activate(target)
+  state.drain()
+  test.equal(2, #state.keyStrokes)
+  test.equal("v", state.keyStrokes[2].key)
+  test.equal("kana", state.inputSource)
+  state.finished()
+  state.activate(source)
+  state.activate(target)
+  test.equal(0x66, state.keyStrokes[3].key)
+end)
+
+test.test("予約キーの再押下でピンだけを除去し、選択していた文章を残す", function()
+  for _, away in ipairs({ false, true }) do
+    local state, target = boot()
+    local f = target.ax.AXFocusedUIElement
+    f.AXSelectedTextRange.length = 1
+    if away then state.depart() else state.reserve() end
+    state.toggle()
+    if away then state.activate(target) end
+    state.drain()
+    state.finished()
+    test.equal("🍏後尾", f.text)
+    test.equal("delete", state.keyStrokes[1].key)
+    test.equal(1, #state.keyStrokes)
+    test.equal(1, f.AXSelectedTextRange.length)
+  end
+end)
+
+test.test("同じウィンドウの Cmd+C は通常のコピーだけを送り、予約は残す", function()
+  local state, target = boot()
+  state.reserve()
+  state.activate(target)
+  state.take()
+  state.drain()
+  test.equal(true, state.key.enabled)
+  test.equal(1, #state.keyStrokes)
+  test.equal("c", state.keyStrokes[1].key)
+  test.equal(target, state.keyStrokes[1].application)
+  state.reserve()
+  state.finished()
+end)
+
+test.test("同じアプリの別ウィンドウで選んだものも、元のウィンドウに戻ってから貼る", function()
+  local state, target, source = boot()
+  state.reserve()
+  local original = target.ax
+  target.ax = source.ax
+  state.take()
+  state.tick()
+  test.equal("c", state.keyStrokes[1].key)
+  test.equal(target, state.keyStrokes[1].application)
+  state.pasteboardChangeCount = 1
+  state.tick()
+  test.equal(1, target.focused.focusCount)
+  state.tick()
+  test.equal(1, #state.keyStrokes)
+  target.ax = original
+  state.drain()
+  test.equal("v", state.keyStrokes[2].key)
+  state.finished()
+end)
+
+test.test("同じアプリでキーを離す前にコピー元のウィンドウが変わったらコピーしない", function()
+  local state, target, source = boot()
+  state.reserve()
+  local original = target.ax
+  target.ax = source.ax
+  state.take()
+  target.ax = original
+  state.tick()
+  test.equal(0, #state.keyStrokes)
+  state.finished()
+end)
+
+test.test("持ち帰りの途中で別のアプリを経由したら、元の入力欄が戻っても貼らない", function()
+  for _, afterCopy in ipairs({ false, true }) do
+    local state, target, source, other = boot()
+    state.depart()
+    if afterCopy then state.copy() else state.take() end
+    state.activate(other)
+    state.activate(afterCopy and target or source)
+    state.tick()
+    state.finished()
+    test.equal(afterCopy and 1 or 0, #state.keyStrokes)
+  end
+end)
+
+test.test("持ち帰るキーの修飾キーが離れるまで待ち、連打してもコピーは1回", function()
+  local state = boot()
+  state.depart()
+  state.mods = { ctrl = true }
+  state.take()
+  state.tick(1.3)
+  state.take()
+  test.equal(0, #state.keyStrokes)
+  state.mods = {}
+  state.tick()
+  state.take()
+  state.tick(1.2)
+  test.equal(1, #state.keyStrokes)
+  test.equal(true, state.key.enabled)
+  state.tick(0.4)
+  test.equal(1, #state.keyStrokes, "コピー失敗時に古い内容を貼らない")
+  state.finished()
+end)
+
+test.test("復帰直後だけ取得できない入力欄と選択範囲は、期限内に戻れば貼り付ける", function()
+  local state, target = boot()
+  state.depart()
+  state.copy()
+  state.activate(target)
+  local field = target.ax.AXFocusedUIElement
+  target.ax.AXFocusedUIElement = nil
+  state.tick(0.3)
+  target.ax.AXFocusedUIElement = field
+  local range = field.AXSelectedTextRange
+  field.AXSelectedTextRange = nil
+  state.tick(0.4)
+  test.equal(1, #state.keyStrokes)
+  field.AXSelectedTextRange = range
+  state.drain()
+  test.equal(2, #state.keyStrokes)
+  state.finished()
+end)
+
+test.test("入力欄や選択範囲を取得できない場所、パスワード欄、セキュア入力では予約しない", function()
+  for _, change in ipairs({
+    function(_, a) a.AXFocusedWindow = nil end,
+    function(_, a) a.AXFocusedUIElement = nil end,
+    function(_, _, f) f.AXSelectedTextRange = nil end,
+    function(_, _, f) f.AXSelectedTextRange.location = -1 end,
+    function(_, _, f) f.AXRole = "AXWindow" end,
+    function(_, _, f) f.AXEnabled = false end,
+    function(_, _, f) f.AXEditable = false end,
+    function(_, _, f) f.readOnly = true end,
+    function(_, _, f) f.noString = true end,
+    function(_, _, f) f.AXSubrole = "AXSecureTextField" end,
+    function(s) s.secure = true end,
+  }) do
+    local state, target, source = boot()
+    change(state, target.ax, target.ax.AXFocusedUIElement)
+    state.reserve()
+    test.equal(false, state.key.enabled)
+    test.equal(0, source.focused.focusCount)
+    test.equal(0, #state.menubars)
+    test.equal(0, #state.typed)
+    test.equal(1, #state.alerts)
+  end
+end)
+
+test.test("持ち帰るキーを有効にできないときに予約マークを残さない", function()
+  local state = boot()
+  state.unavailableKeys.c = true
+  state.reserve()
+  test.equal(false, state.key.enabled)
+  test.equal(0, state.applications.Source.focused.focusCount)
+  test.equal(0, #state.menubars)
+  test.equal(0, #state.typed)
+  test.contains(state.alerts[1], "有効にできません")
+end)
+
+test.test("手動復帰・メニューからの解除でコピーを送らず、明示した場合だけピンを残す", function()
+  for _, action in ipairs({ "manual", "return", "stay" }) do
+    local state, target = boot()
+    state.depart()
+    if action ~= "manual" then state.menubars[1].menu[action == "return" and 1 or 2].fn() end
+    if action ~= "stay" then state.activate(target) end
+    state.drain()
+    state.finished()
+    test.equal(action == "return" and 1 or 0, target.focused.focusCount)
+    test.equal(action == "stay" and "🍏📍後尾" or "🍏後尾", target.ax.AXFocusedUIElement.text)
+    for _, event in ipairs(state.keyStrokes) do test.equal("delete", event.key) end
+  end
+end)
+
+test.test("解除前にピンが別の文字に変わっていたら削除しない", function()
+  local state, target = boot()
+  state.reserve()
+  target.ax.AXFocusedUIElement.text = "🍏🍎後尾"
+  state.reserve()
+  state.tick(2)
+  test.equal(0, #state.keyStrokes)
+  test.equal("🍏🍎後尾", target.ax.AXFocusedUIElement.text)
+  state.finished()
+end)
+
+test.test("画面ロック、スリープ、ユーザー切り替えで解除し、前回のコールバックは次回に影響しない", function()
+  for event = 1, 3 do
+    local state, target = boot()
+    state.depart()
+    state.take()
+    local stale = state.timers[#state.timers].callback
+    state.sleep.callback(event)
+    state.finished()
+    state.activate(target)
+    state.reserve()
+    stale()
+    state.menubars[1].menu[2].fn()
+    test.equal(true, state.key.enabled)
+    test.equal(false, state.menubars[2].deleted)
+    test.equal(0, #state.keyStrokes)
+  end
+end)
+
+test.test("元のウィンドウ・文書・入力欄・ピン・文字数のどれかが違えば貼らない", function()
+  for _, change in ipairs({
+    function(_, a) a.AXFocusedWindow = element({}) end,
+    function(_, a) a.AXFocusedWindow.AXDocument = "file:///other" end,
+    function(_, a) a.AXFocusedUIElement = element({ AXRole = "AXTextArea" }) end,
+    function(_, _, f) f.text = "🍏🍎後尾" end,
+    function(_, _, f) f.text = "🍏後尾📍" end,
+    function(_, _, f) f.setFailure = true end,
+    function(_, _, f) f.ignoreSelection = true end,
+    function(_, _, f) f.AXNumberOfCharacters = 5 end,
+    function(_, _, f) f.AXSubrole = "AXSecureTextField" end,
+    function(s) s.secure = true end,
+    function(s) s.pasteboardChangeCount = 2 end,
+  }) do
+    local state, target = boot()
+    state.depart()
+    state.copy()
+    state.activate(target)
+    change(state, target.ax, target.ax.AXFocusedUIElement)
+    state.drain()
+    state.tick(2)
+    test.equal(1, #state.keyStrokes)
+    state.finished()
+  end
+end)
+
+test.test("コピー元がセキュア入力のときはコピーも送らない", function()
+  for _, change in ipairs({
+    function(s) s.secure = true end,
+    function(_, _, b) b.ax.AXFocusedUIElement.AXSubrole = "AXSecureTextField" end,
+  }) do
+    local state, target, source = boot()
+    state.depart()
+    change(state, target, source)
+    state.take()
+    state.tick()
+    test.equal(0, #state.keyStrokes)
+    state.finished()
+  end
+end)
+
+test.test("予約先が消えてもユーザーの Cmd+C はコピー元だけに届く", function()
+  for _, change in ipairs({
+    function(_, a) a.quit = true end,
+    function(_, a) a.ax.AXFocusedWindow.invalid = true end,
+    function(_, a) a.ax.AXFocusedUIElement.invalid = true end,
+  }) do
+    local state, target, source = boot()
+    state.depart()
+    change(state, target, source)
+    state.copy()
+    test.equal(1, #state.keyStrokes)
+    test.equal("c", state.keyStrokes[1].key)
+    test.equal(0, target.focused.focusCount)
+    state.finished()
+  end
+end)
+
+test.test("空のままのコピーや非公開の項目を含むコピーでは戻らない", function()
+  for _, types in ipairs({
+    {}, { {} },
+    { { "public.png" }, { "public.text", "org.nspasteboard.ConcealedType" } },
+    { { "org.nspasteboard.TransientType" } },
+    { { "org.nspasteboard.AutoGeneratedType" } },
+  }) do
+    local state, target = boot()
+    state.contentTypes = types
+    state.depart()
+    state.copy()
+    if not types[1] or #types[1] == 0 then
+      test.equal(true, state.key.enabled)
+      state.tick(2)
+    end
+    test.equal(1, #state.keyStrokes)
+    test.equal(0, target.focused.focusCount)
+    state.finished()
+  end
+end)
+
+test.test("前面が戻らないか入力欄が復帰しなければ、待機を打ち切って貼らない", function()
+  for _, activated in ipairs({ true, false }) do
+    local state, target = boot()
+    state.depart()
+    state.copy()
+    if activated then state.activate(target) end
+    target.ax.AXFocusedUIElement = nil
+    state.tick(0.1)
+    state.tick(1.5)
+    state.finished()
+    test.equal(1, #state.keyStrokes)
+  end
+end)
+
+test.test("持ち帰りキーの連打やリピートは1回にまとめる。割り当てを変えても同じ", function()
+  for _, chord in ipairs({ { "cmd+c", "c", "cmd" }, { "alt+u", "u", "alt" } }) do
+    local state, target = boot(chord[1])
+    state.depart()
+    state.take()
+    local tap = state.eventtaps[#state.eventtaps]
+    test.equal(true, tap:send("keyDown", chord[2], { [chord[3]] = true }))
+    state.tick()
+    state.pasteboardChangeCount = 1
+    state.tick()
+    state.activate(target)
+    test.equal(true, tap:send("keyDown", chord[2], { [chord[3]] = true }))
+    state.drain()
+    state.finished()
+    test.equal(2, #state.keyStrokes)
+    test.equal("🍏中後尾", target.ax.AXFocusedUIElement.text)
+  end
+end)
+
+test.test("取り消し中の Ctrl+V は1回にまとめ、同じ文字でも別の修飾キーなら通す", function()
+  local state, target = boot()
+  state.reserve()
+  state.toggle()
+  test.equal(true, state.eventtaps[#state.eventtaps]:send("keyDown", "v", { ctrl = true }))
+  state.drain()
+  state.finished()
+  test.equal("🍏後尾", target.ax.AXFocusedUIElement.text)
+
+  state = boot()
+  state.depart()
+  state.take()
+  test.equal(false, state.eventtaps[#state.eventtaps]:send("keyDown", "c", { cmd = true, shift = true }))
+  state.finished()
+  test.equal(0, #state.keyStrokes)
+end)
+
+test.test("持ち帰りの途中で次の入力が来たら、その入力を通し自動貼り付けをやめる", function()
+  for _, event in ipairs({ "keyDown", "leftMouseDown" }) do
+    local state, target = boot()
+    state.depart()
+    state.copy()
+    local tap = state.eventtaps[#state.eventtaps]
+    test.equal(true, tap.started)
+    test.equal(false, tap:send(event))
+    state.activate(target)
+    state.tick()
+    test.equal(1, #state.keyStrokes)
+    state.finished()
+  end
+end)
+
+test.test("ピンの前に追記して別のピンが予約位置に来たら、どちらも置き換えない", function()
+  local state, target, source = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.text = "📍後尾"
+  state.reserve()
+  f.AXSelectedTextRange = { location = 0, length = 0 }
+  replace(f, "あい")
+  state.activate(source)
+  state.copy()
+  state.activate(target)
+  state.drain()
+  state.tick(2)
+  state.finished()
+  test.equal("あい📍📍後尾", f.text)
+  test.equal(1, #state.keyStrokes)
+end)
+
+test.test("選択していた部分を同じ文字数で書き換えても、別の内容なら消さず再選択もしない", function()
+  for _, cancel in ipairs({ true, false }) do
+    local state, target, source = boot()
+    local f = target.ax.AXFocusedUIElement
+    f.AXSelectedTextRange.length = 2
+    state.reserve()
+    f.text = "🍏📍重要"
+    state.activate(source)
+    if cancel then state.toggle() else state.copy() end
+    state.activate(target)
+    state.drain()
+    state.finished()
+    test.equal(cancel and "🍏重要" or "🍏中重要", f.text)
+    test.equal(0, f.AXSelectedTextRange.length)
+  end
+end)
+
+test.test("取り消し後も、追記した位置やピンより前に動かしたカーソル位置を保つ", function()
+  for _, pos in ipairs({ 0, 2, 4, 6, 8 }) do
+    local state, target = boot()
+    local f = target.ax.AXFocusedUIElement
+    state.reserve()
+    replace(f, "続き")
+    f.AXSelectedTextRange = { location = pos, length = 0 }
+    state.toggle()
+    state.drain()
+    state.finished()
+    test.equal("🍏続き後尾", f.text)
+    test.equal(pos < 4 and pos or pos - 2, f.AXSelectedTextRange.location)
+    test.equal(0, f.AXSelectedTextRange.length)
+  end
+end)
+
+test.test("別アプリに寄った後に予約アプリの別ウィンドウへ移っても持ち帰れる", function()
+  local state, target, source = boot()
+  local original = target.ax
+  state.depart()
+  target.ax = source.ax
+  state.activate(target)
+  state.drain()
+  test.equal(true, state.key.enabled)
+  state.take()
+  state.tick()
+  test.equal("c", state.keyStrokes[1].key)
+  state.pasteboardChangeCount = 1
+  state.tick()
+  target.ax = original
+  state.drain()
+  state.finished()
+  test.equal("🍏中後尾", original.AXFocusedUIElement.text)
+end)
+
+test.test("同じアプリの別ウィンドウからの取り消しでも、予約ウィンドウの復帰を待つ", function()
+  local state, target, source = boot()
+  local original = target.ax
+  state.reserve()
+  target.ax = source.ax
+  state.toggle()
+  state.tick()
+  test.equal(0, #state.keyStrokes)
+  target.ax = original
+  state.drain()
+  state.finished()
+  test.equal("🍏後尾", original.AXFocusedUIElement.text)
+  test.equal(0, #state.alerts)
+end)
+
+test.test("復帰直後に別の欄が前面になり、文字数とピンの取得が一時的に失敗しても待つ", function()
+  local state, target, source = boot()
+  state.depart()
+  state.copy()
+  state.activate(target)
+  local f = target.ax.AXFocusedUIElement
+  target.ax.AXFocusedUIElement = source.ax.AXFocusedUIElement
+  state.tick()
+  target.ax.AXFocusedUIElement = f
+  f.AXNumberOfCharacters = nil
+  state.tick()
+  f.AXNumberOfCharacters, f.noString = 6, true
+  state.tick()
+  test.equal(1, #state.keyStrokes)
+  f.noString = false
+  state.drain()
+  state.finished()
+  test.equal("🍏中後尾", f.text)
+end)
+
+test.test("コピー元がフォーカス要素を公開しなくても Cmd+C は1回届く", function()
+  local state, target, source = boot()
+  state.depart()
+  source.ax.AXFocusedUIElement = nil
+  state.copy()
+  state.activate(target)
+  state.drain()
+  state.finished()
+  test.equal("🍏中後尾", target.ax.AXFocusedUIElement.text)
+  test.equal(2, #state.keyStrokes)
+end)
+
+test.test("クリップボードを一度空にしてから書き込む場合は、書き込みを待つ", function()
+  local state, target = boot()
+  state.depart()
+  state.contentTypes = {}
+  state.copy()
+  test.equal(0, target.focused.focusCount)
+  state.contentTypes = { {} }
+  state.tick()
+  test.equal(0, target.focused.focusCount)
+  state.contentTypes = { { "public.utf8-plain-text" } }
+  state.tick()
+  test.equal(1, target.focused.focusCount)
+  state.activate(target)
+  state.drain()
+  state.finished()
+  test.equal("🍏中後尾", target.ax.AXFocusedUIElement.text)
+end)
+
+test.test("ピンを選択した直後に入力が割り込んでも、選択させた部分を上書きしない", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.AXSelectedTextRange.length = 2
+  state.depart()
+  state.copy()
+  state.activate(target)
+  state.tick()
+  test.equal(4, f.AXSelectedTextRange.length)
+  test.equal(false, state.eventtaps[#state.eventtaps]:send("keyDown"))
+  replace(f, "x")
+  state.drain()
+  state.finished()
+  test.equal("🍏📍x後尾", f.text)
+  test.equal(1, #state.keyStrokes)
+end)
+
+test.test("自動選択が遅れて反映されても、割り込み後に文字が選択されたままにならない", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.AXSelectedTextRange.length = 2
+  state.depart()
+  state.copy()
+  f.deferSelection = true
+  state.activate(target)
+  state.tick()
+  test.equal(false, state.eventtaps[#state.eventtaps]:send("keyDown"))
+  f.apply()
+  state.finished()
+  test.equal(0, f.AXSelectedTextRange.length)
+  test.equal("🍏📍後尾", f.text)
+end)
+
+test.test("貼り付け直前に選択していた部分だけが書き換わったら、選択を解除して中止する", function()
+  local state, target = boot()
+  local f = target.ax.AXFocusedUIElement
+  f.AXSelectedTextRange.length = 2
+  state.depart()
+  state.copy()
+  state.activate(target)
+  state.tick()
+  f.text = "🍏📍重要"
+  state.drain()
+  state.finished()
+  test.equal(1, #state.keyStrokes)
+  test.equal("🍏📍重要", f.text)
+  test.equal(0, f.AXSelectedTextRange.length)
+end)
+
+test.test("コピー中に空の項目と非公開の項目が混在したら、内容の追加を待たずに中止する", function()
+  local state, target = boot()
+  state.contentTypes = { {}, { "org.nspasteboard.ConcealedType" } }
+  state.depart()
+  state.copy()
+  state.finished()
+  test.equal(1, #state.keyStrokes)
+  test.equal(0, target.focused.focusCount)
+end)

@@ -17,7 +17,7 @@ Hotkey の重複判定に使う、正規化した Chord（例: `shift+cmd+u`）�
 _Avoid_: Binding key, shortcut id
 
 **Action**:
-Hotkey が押されたときの動作。`send`（キー入力を送る）、`app`（App Switcher）、`run`（Command または関数）、`block`（何もしない）の4種類。
+Hotkey が押されたときの動作。`send`（キー入力を送る）、`app`（App Switcher）、`reservePaste`（貼り付けの予約・解除）、`bringBack`（持ち帰る）、`run`（Command または関数）、`block`（何もしない）の6種類。
 _Avoid_: Handler, callback
 
 **Scope**:
@@ -55,6 +55,9 @@ _Avoid_: Hotkey, shortcut
 **App Switcher**:
 `app` の動作。macOS アプリを起動、focus、hide、または window cycle する。他のアプリから戻るときは、直前に使った window（最小化中を除く）を focus する。window cycle は、最前面のときに短い間隔で2回押した場合だけ行う。候補は各 display で現在表示中の Space を優先し、対象 window がないと確認できた場合だけ全 Space を対象にする。Space の取得失敗は window がない場合と区別する。
 _Avoid_: App launcher
+
+**貼り付けの予約**:
+`reservePaste` で入力欄の本文にピン（📍）を入力し、その位置を覚える。移動先で `bringBack` を押すと、選んでいるものをコピーし、元の欄に戻って予約したピンを置き換える。持ち帰るキーは予約中だけ有効。
 
 **Input Source**:
 英数またはかな。`config.inputSource` で、アプリが最前面になったときの切り替え先を指定する。
