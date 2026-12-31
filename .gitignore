@@ -1,4 +1,11 @@
 .vscode
 .codegraph
+# 共有する Skill へのリンクだけを追跡し、実ディレクトリや個人設定は除外する。
 .claude
+!/.claude/
+/.claude/*
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/hammerspoon-verify
+/.claude/skills/hammerspoon-verify/
 .codex

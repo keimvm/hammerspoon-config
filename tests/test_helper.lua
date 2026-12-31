@@ -30,13 +30,13 @@ function M.resetModules()
   end
 end
 
-function M.run()
+function M.run(quiet)
   local failed = 0
 
   for _, case in ipairs(M.cases) do
     local ok, err = pcall(case.fn)
     if ok then
-      io.write("ok - ", case.name, "\n")
+      if not quiet then io.write("ok - ", case.name, "\n") end
     else
       failed = failed + 1
       io.stderr:write("not ok - ", case.name, "\n", tostring(err), "\n")
