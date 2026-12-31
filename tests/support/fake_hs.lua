@@ -522,12 +522,23 @@ function M.new()
   function hs.eventtap.new(watchedTypes, callback)
     table.insert(state.operations, "eventtap.new")
     local tap = { watchedTypes = watchedTypes, callback = callback, started = false }
-    -- 1つのマウスイベントを送り、止めたかどうかを返す。
-    function tap:send(eventType, point, flags)
+    -- マウスの座標かキー名を渡し、イベントを止めたかどうかを返す。
+    function tap:send(eventType, pointOrKey, flags)
       local event = {}
       function event:getType() return eventType end
-      function event:location() return point end
-      function event:getFlags() return flags or {} end
+      function event:location() return pointOrKey end
+      function event:getKeyCode() return hs.keycodes.map[pointOrKey] end
+      function event:getFlags()
+        local modifiers = {}
+        for key, value in pairs(flags or {}) do modifiers[key] = value end
+        local function containExactly(self, expected)
+          local count = 0
+          for _, down in pairs(self) do if down then count = count + 1 end end
+          for _, key in ipairs(expected) do if not self[key] then return false end end
+          return count == #expected
+        end
+        return setmetatable(modifiers, { __index = { containExactly = containExactly } })
+      end
       return self.callback(event)
     end
     function tap:start()

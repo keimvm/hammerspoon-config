@@ -1,5 +1,6 @@
 -- 対象アプリが最前面になったとき、英数・かなキーを送って Input Source を切り替える。
 local apps = require("modules.apps")
+local fetch = require("modules.fetch")
 local frontmost = require("modules.frontmost")
 local report = require("modules.report")
 
@@ -46,6 +47,7 @@ function M.start(keyCodes)
   if not keyCodes or next(keyCodes) == nil then return end
 
   frontmost.subscribe(function(app)
+    if fetch.isReturningTo(app) then return end
     for _, key in ipairs(apps.keysOf(app)) do
       local keyCode = keyCodes[key]
       if keyCode then

@@ -1,8 +1,9 @@
--- config.hotkeys の検証と登録。各 Hotkey は Chord と Action（send / app / run / block）を1つずつ持つ。
+-- config.hotkeys の検証と登録。各 Hotkey は Chord と Action を1つずつ持つ。
 local appSwitcher = require("modules.app_switcher")
 local apps = require("modules.apps")
 local chord = require("modules.chord")
 local commands = require("modules.commands")
+local fetch = require("modules.fetch")
 local frontmost = require("modules.frontmost")
 local report = require("modules.report")
 local scope = require("modules.scope")
@@ -10,10 +11,17 @@ local ui = require("modules.ui")
 
 local M = {}
 
-local ACTION_NAMES = { "send", "app", "run", "block" }
-local FIELDS = { "send", "app", "run", "block", "once", "only", "except", "label" }
+local ACTION_NAMES = { "send", "app", "reservePaste", "bringBack", "run", "block" }
+local FIELDS = { "send", "app", "reservePaste", "bringBack", "run", "block", "once", "only", "except", "label" }
 -- hs.hotkey は、他のアプリや macOS が使っている組み合わせを有効にできないと nil を返す。
 local IN_USE = "他のアプリか macOS が使っている可能性があります"
+
+local function flag(name)
+  return function(value, at)
+    if value == true then return true end
+    at:add(name .. " = true と書いてください")
+  end
+end
 
 -- Action ごとの定義。Action を足すときは、ここに1つ足して ACTION_NAMES と FIELDS に名前を加える。
 --   compile(value, at): 設定の値を target（実行に使う形）へ変換する。問題は at に報告して nil を返す。
@@ -43,6 +51,22 @@ local ACTIONS = {
     end,
   },
 
+  reservePaste = {
+    compile = flag("reservePaste"),
+    label = function() return "貼り付けを予約・解除" end,
+    handler = function(hotkey)
+      return function() fetch.toggleReservation(hotkey.chord) end
+    end,
+  },
+
+  bringBack = {
+    compile = flag("bringBack"),
+    label = function() return "選択したものを持ち帰る" end,
+    handler = function(hotkey)
+      return function() fetch.bringBack(hotkey.chord) end
+    end,
+  },
+
   -- target は Command の id か、設定に書かれた関数。
   run = {
     compile = function(value, at)
@@ -68,10 +92,7 @@ local ACTIONS = {
   },
 
   block = {
-    compile = function(value, at)
-      if value == true then return true end
-      at:add("block = true と書いてください")
-    end,
+    compile = flag("block"),
     label = function(hotkey) return chord.display(hotkey.chord) .. " を無効化" end,
     handler = function()
       return function() end
@@ -132,10 +153,19 @@ function M.compile(list, at)
   if not at:list(list) then return nil end
 
   local hotkeys, byIdentity = {}, {}
+  local hasReservation, hasReturn
   for index, entry in ipairs(list) do
     local itemAt = at:at(index)
     local hotkey = compileEntry(entry, itemAt)
-    if hotkey then table.insert(hotkeys, hotkey) end
+    if hotkey then
+      if hotkey.action == "reservePaste" then hasReservation = true end
+      if hotkey.action == "bringBack" then
+        if hotkey.scope then itemAt:add("bringBack に only / except は使えません") end
+        if hasReturn then itemAt:add("bringBack は1つだけ指定してください") end
+        hasReturn = true
+      end
+      table.insert(hotkeys, hotkey)
+    end
 
     if hotkey and hotkey.chord and hotkey.scopeKnown then
       local same = byIdentity[hotkey.chord.id] or {}
@@ -153,12 +183,16 @@ function M.compile(list, at)
       table.insert(same, hotkey)
     end
   end
+  if hasReservation ~= hasReturn then
+    at:add("予約するキー（reservePaste = true）と持ち帰るキー（bringBack = true）は一緒に指定してください")
+  end
   return hotkeys
 end
 
 -- パレットなどに出す説明（例: ⌘D · Google Chrome のみ）。
 function M.describe(hotkey)
   local text = chord.display(hotkey.chord)
+  if hotkey.action == "bringBack" then return text .. " · 予約中のみ" end
   local range = scope.describe(hotkey.scope)
   if range then text = text .. " · " .. range end
   return text
@@ -204,13 +238,15 @@ function M.start(hotkeys)
   for _, hotkey in ipairs(hotkeys) do
     local run = ACTIONS[hotkey.action].handler(hotkey)
     local repeatFn = (hotkey.action == "send" and not hotkey.once) and run or nil
-    -- Scope つきの Hotkey は無効のまま作り、最前面アプリが範囲に入ったときに有効にする。
-    local create = hotkey.scope and hs.hotkey.new or hs.hotkey.bind
+    -- Scope つきのキーと持ち帰るキーは、必要な間だけ有効にする。
+    local bringBack = hotkey.action == "bringBack"
+    local create = (hotkey.scope or bringBack) and hs.hotkey.new or hs.hotkey.bind
     local ok, binding = pcall(create, hotkey.chord.mods, hotkey.chord.key, run, nil, repeatFn)
 
     if ok and binding then
       hotkey.run, hotkey.binding = run, binding
       table.insert(bound, hotkey)
+      if bringBack then fetch.start(binding, chord.display(hotkey.chord)) end
       if hotkey.scope then table.insert(scoped, hotkey) end
     else
       table.insert(failures, failureText(hotkey, "登録", ok and IN_USE or tostring(binding)))
