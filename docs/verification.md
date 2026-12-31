@@ -15,7 +15,7 @@ git diff --check
 
 1つのテストファイルだけを実行するときは `lua tests/run.lua tests/hotkeys_test.lua` のように指定します。
 
-[init_test.lua](../tests/init_test.lua) は、同梱の `config.lua` の割り当て（Hotkey の件数や `⌃G` が Google Chrome であることなど）を確かめます。`config.lua` の割り当てを変えたら、このテストも合わせて更新してください。
+[init_test.lua](../tests/init_test.lua) は、登録した Hotkey の件数と再読み込み通知の件数を `config.lua` の設定件数と照合します。`⌃G` で Google Chrome に切り替えるなど、テストが個別に確認する割り当てを変えたときは、テストも合わせて更新してください。
 
 | 対象 | 主な確認内容 | テスト |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ git diff --check
 - [ ] `config.lua` を内容を変えずに保存すると、何も表示されない。
 - [ ] `{ "ctrl+m", app = "Typora" }` を `{ "ctrl+m", app = "Typora", onyl = "Finder" }` に変えて保存すると、「設定に問題があるため再読み込みしませんでした（今の設定のまま動いています）」と `hotkeys[8].onyl: 不明な項目です（もしかして only）` が表示され、`⌃M` が引き続き動く。
 - [ ] 表示は画面をクリックすると消え、クリック先も通常どおり反応する。Console に同じ内容が残っている。
-- [ ] 元に戻して保存すると「設定を再読み込みしました（Hotkey 19 件）」と表示される。
+- [ ] 元に戻して保存すると「設定を再読み込みしました」と表示され、通知の Hotkey 件数が `config.lua` の設定件数と一致する。
 - [ ] コマンドパレットの「設定を再読み込み」を選ぶと、`config.lua` を変えていなくても再読み込みされ、同じ表示が出る。
 - [ ] 問題のある状態のまま Hammerspoon を再起動すると「設定に問題があるため、何も適用していません」と表示され、直して保存すると適用される。
 - [ ] `hotkeys` を一時的に `(function() local t = {}; t[2] = { "ctrl+j", send = "left" }; t[4] = { "ctrl+l", send = "right" }; return t end)()` に変えて保存すると、リスト形式の問題が表示され、変更前の Hotkey が引き続き動く。確認後は元に戻す。

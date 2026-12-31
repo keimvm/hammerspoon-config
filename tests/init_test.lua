@@ -10,6 +10,11 @@ local function boot(config, prepare)
   return hs, state
 end
 
+-- 登録漏れを検出できるよう、期待値は登録前の設定から取る。
+local function configuredHotkeys()
+  return dofile("config.lua").hotkeys
+end
+
 local function hotkeyFor(state, key, mods)
   for _, hotkey in ipairs(state.hotkeys) do
     if hotkey.key == key and table.concat(hotkey.mods, "+") == table.concat(mods or {}, "+") then
@@ -25,7 +30,7 @@ test.test("init.lua は同梱の設定を検証して各機能を開始する", 
   test.equal(1, #state.tasks)
   test.equal("/usr/bin/hidutil", state.tasks[1].path)
   test.equal(4, #state.jsonValues[1].UserKeyMapping)
-  test.equal(19, #state.hotkeys)
+  test.equal(#configuredHotkeys(), #state.hotkeys)
   test.equal(1, #state.applicationWatchers)
   test.equal(true, state.applicationWatchers[1].started)
   test.equal(1, #state.pathwatchers)
@@ -139,10 +144,14 @@ test.test("init.lua は登録できない Hotkey があっても残りを登録�
     state.rejectedKeys.f5 = true
   end)
 
-  test.equal(18, #state.hotkeys)
+  local hotkeys = configuredHotkeys()
+  test.equal(#hotkeys - 1, #state.hotkeys)
+  test.equal(nil, hotkeyFor(state, "f5"))
   test.equal(1, #state.alerts)
   test.contains(state.alerts[1], "登録できなかった Hotkey があります")
-  test.contains(state.alerts[1], "hotkeys[7]: F5 を登録できませんでした")
+  local index = state.alerts[1]:match("hotkeys%[(%d+)%]: F5 を登録できませんでした")
+  local reported = hotkeys[tonumber(index)]
+  test.equal("f5", reported and reported[1], state.alerts[1])
 end)
 
 test.test("init.lua は自分で再読み込みした後だけ完了を短く知らせる", function()
@@ -151,7 +160,7 @@ test.test("init.lua は自分で再読み込みした後だけ完了を短く知
   end)
 
   test.equal(1, #state.alerts)
-  test.equal("設定を再読み込みしました（Hotkey 19 件）", state.alerts[1])
+  test.equal(string.format("設定を再読み込みしました（Hotkey %d 件）", #configuredHotkeys()), state.alerts[1])
   test.equal(nil, state.settings["hammerspoon-config.reloaded"])
 end)
 
