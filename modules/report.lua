@@ -124,7 +124,6 @@ function Report:fields(value, allowed, positional)
       self:add(string.format("[%s] の値は使えません。項目名 = 値 の形で書いてください", tostring(key)))
     end
   end
-  return #unknown == 0
 end
 
 return M

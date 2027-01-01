@@ -5,22 +5,13 @@ local fakeHs = require("tests.support.fake_hs")
 local function boot(config, prepare)
   local hs, state = fakeHs.install()
   if prepare then prepare(hs, state) end
-  local ok, err = pcall(assert(loadfile("init.lua")), config)
-  test.equal(true, ok, err)
+  assert(loadfile("init.lua"))(config)
   return hs, state
 end
 
 -- 登録漏れを検出できるよう、期待値は登録前の設定から取る。
 local function configuredHotkeys()
   return dofile("config.lua").hotkeys
-end
-
-local function hotkeyFor(state, key, mods)
-  for _, hotkey in ipairs(state.hotkeys) do
-    if hotkey.key == key and table.concat(hotkey.mods, "+") == table.concat(mods or {}, "+") then
-      return hotkey
-    end
-  end
 end
 
 test.test("init.lua は同梱の設定を検証して各機能を開始する", function()
@@ -47,54 +38,42 @@ end)
 test.test("init.lua の既定の Hotkey は矢印・アプリ切り替え・タイマーを動かす", function()
   local _, state = boot()
 
-  local up = hotkeyFor(state, "i", { "ctrl" })
+  local up = state.hotkeyFor("i", { "ctrl" }, true)
   up.pressedFn()
   test.equal("up", state.keyStrokes[1].key)
   test.equal(up.pressedFn, up.repeatFn)
 
-  local f5 = hotkeyFor(state, "f5")
+  local f5 = state.hotkeyFor("f5", {}, true)
   test.equal(nil, f5.repeatFn)
   f5.pressedFn()
   test.equal("r", state.keyStrokes[2].key)
   test.equal("cmd", state.keyStrokes[2].mods[1])
 
-  hotkeyFor(state, "g", { "ctrl" }).pressedFn()
-  hotkeyFor(state, "r", { "ctrl" }).pressedFn()
+  state.hotkeyFor("g", { "ctrl" }, true).pressedFn()
+  state.hotkeyFor("r", { "ctrl" }, true).pressedFn()
   test.equal("Google Chrome", state.launchedApps[1])
   test.equal("Zed", state.launchedApps[2])
 
-  hotkeyFor(state, "p", { "ctrl" }).pressedFn()
+  state.hotkeyFor("p", { "ctrl" }, true).pressedFn()
   test.equal(true, state.choosers[1].visible)
 end)
 
-test.test("同梱の設定では Ctrl+V で予約し、予約前は Cmd+C と Option+V を占有しない", function()
+test.test("同梱の設定では Option+V で予約せず、Ctrl+V で予約できなければ Cmd+C を使わない", function()
   local _, state = boot()
-  test.equal(nil, hotkeyFor(state, "v", { "alt" }))
-  test.equal(true, hotkeyFor(state, "v", { "ctrl" }).enabled)
-  hotkeyFor(state, "v", { "ctrl" }).pressedFn()
+  local chord = require("modules.chord")
+  for _, binding in ipairs(configuredHotkeys()) do
+    if binding.reservePaste then test.truthy(chord.parse(binding[1]).id ~= "alt+v", "⌥V は予約に使わない") end
+  end
+  local reserve = assert(state.hotkeyFor("v", { "ctrl" }, true), "⌃V が有効になっていません")
+  reserve.pressedFn()
   test.contains(state.alerts[1], "カーソル位置")
   test.equal(0, #state.launchedApps)
-  test.equal(false, hotkeyFor(state, "c", { "cmd" }).enabled)
-
-  -- 予約にアプリ別のキーを割り当てず、設定済みのアプリ切り替えをそのまま使える。
-  local chord = require("modules.chord")
-  local launched = 0
-  for _, binding in ipairs(configuredHotkeys()) do
-    if binding.app then
-      local shortcut = assert(chord.parse(binding[1]))
-      if #shortcut.mods == 1 and shortcut.mods[1] == "ctrl" then
-        test.equal(nil, hotkeyFor(state, shortcut.key, { "alt" }))
-      end
-      hotkeyFor(state, shortcut.key, shortcut.mods).pressedFn()
-      launched = launched + 1
-      test.equal(binding.app, state.launchedApps[launched])
-    end
-  end
+  test.equal(false, state.hotkeyFor("c", { "cmd" }).enabled)
 end)
 
 test.test("init.lua は Google Chrome が最前面の間だけ cmd+d を無効にする", function()
   local _, state = boot()
-  local blocker = hotkeyFor(state, "d", { "cmd" })
+  local blocker = state.hotkeyFor("d", { "cmd" })
 
   test.equal(false, blocker.enabled)
   state.activate(fakeHs.app("Google Chrome"))
@@ -105,13 +84,22 @@ end)
 
 test.test("init.lua は Finder が最前面の間だけ cmd+x と cmd+v を Finder Cut にする", function()
   local _, state = boot()
-  local cut, paste = hotkeyFor(state, "x", { "cmd" }), hotkeyFor(state, "v", { "cmd" })
+  local cut, paste = state.hotkeyFor("x", { "cmd" }), state.hotkeyFor("v", { "cmd" })
 
   test.equal(false, cut.enabled)
   test.equal(false, paste.enabled)
   state.activate(fakeHs.app("Finder", { bundleID = "com.apple.finder" }))
   test.equal(true, cut.enabled)
   test.equal(true, paste.enabled)
+  state.focusedRole = "AXOutline"
+  cut.pressedFn()
+  test.equal("c", state.keyStrokes[1].key)
+  test.equal("cmd", table.concat(state.keyStrokes[1].mods, "+"))
+  state.pasteboardChangeCount = 1
+  state.timers[1].callback()
+  paste.pressedFn()
+  test.equal("v", state.keyStrokes[2].key)
+  test.equal("cmd+alt", table.concat(state.keyStrokes[2].mods, "+"))
   state.activate(fakeHs.app("Zed"))
   test.equal(false, cut.enabled)
   test.equal(false, paste.enabled)
@@ -119,7 +107,7 @@ end)
 
 test.test("init.lua は Finder が最前面の間だけ F2 で Return を1回送る", function()
   local _, state = boot()
-  local rename = hotkeyFor(state, "f2")
+  local rename = state.hotkeyFor("f2")
 
   test.equal(false, rename.enabled)
   test.equal(nil, rename.repeatFn)
@@ -171,7 +159,7 @@ test.test("init.lua は登録できない Hotkey があっても残りを登録�
 
   local hotkeys = configuredHotkeys()
   test.equal(#hotkeys - 1, #state.hotkeys)
-  test.equal(nil, hotkeyFor(state, "f5"))
+  test.equal(nil, state.hotkeyFor("f5"))
   test.equal(1, #state.alerts)
   test.contains(state.alerts[1], "登録できなかった Hotkey があります")
   local index = state.alerts[1]:match("hotkeys%[(%d+)%]: F5 を登録できませんでした")

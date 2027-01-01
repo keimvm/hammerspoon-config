@@ -38,7 +38,7 @@ local function hasModifier(event)
   return false
 end
 
--- AXURL は文字列か { url = ... } で返る。比較できるよう、末尾の / を除いたパスにする。
+-- AXURL の filePath を優先し、url や文字列の場合も末尾の / を除いたパスにそろえる。
 local function bundlePath(value)
   local url = type(value) == "table" and (value.filePath or value.url) or value
   if type(url) ~= "string" then return nil end

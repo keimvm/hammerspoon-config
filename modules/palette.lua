@@ -32,7 +32,6 @@ local function buildRows()
   for _, hotkey in ipairs(bound) do
     local commandId = hotkeys.commandId(hotkey)
     if commandId then boundCommands[commandId] = true end
-    -- パレット自身は並べない。
     if commandId ~= "palette" then add(hotkey.label, hotkeys.describe(hotkey), hotkey.run) end
   end
 
@@ -49,7 +48,6 @@ end
 
 local function show()
   if not chooser then
-    -- 行を選んでも、Esc などで閉じても呼ばれる。
     chooser = ui.chooser(function(row)
       local run = row and actions[row.action]
       if run then pendingRun = hs.timer.doAfter(RUN_DELAY_SECONDS, run) end
@@ -66,7 +64,6 @@ local function show()
   chooser:show()
 end
 
--- パレットを開く。開いていれば閉じる。
 function M.toggle()
   if chooser and chooser:isVisible() then
     chooser:hide()

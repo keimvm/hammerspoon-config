@@ -12,7 +12,7 @@ local ui = require("modules.ui")
 local M = {}
 
 local ACTION_NAMES = { "send", "app", "reservePaste", "bringBack", "run", "block" }
-local FIELDS = { "send", "app", "reservePaste", "bringBack", "run", "block", "once", "only", "except", "label" }
+local FIELDS = { "once", "only", "except", "label", table.unpack(ACTION_NAMES) }
 -- hs.hotkey は、他のアプリや macOS が使っている組み合わせを有効にできないと nil を返す。
 local IN_USE = "他のアプリか macOS が使っている可能性があります"
 
@@ -23,7 +23,7 @@ local function flag(name)
   end
 end
 
--- Action ごとの定義。Action を足すときは、ここに1つ足して ACTION_NAMES と FIELDS に名前を加える。
+-- Action を足すときは、ここに定義を追加し、ACTION_NAMES に名前を加える。
 --   compile(value, at): 設定の値を target（実行に使う形）へ変換する。問題は at に報告して nil を返す。
 --   label(hotkey): コマンドパレットに出す既定の名前。
 --   handler(hotkey): Hotkey が押されたときに呼ぶ関数を作る。

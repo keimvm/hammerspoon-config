@@ -44,16 +44,10 @@ end
 
 -- appKeys は最前面アプリを指すキーの一覧（apps.keysOf）。不明なら空。
 function M.includes(scope, appKeys)
-  if not scope then return true end
-  local listed = false
   for _, key in ipairs(appKeys) do
-    if scope.keys[key] then
-      listed = true
-      break
-    end
+    if scope.keys[key] then return scope.kind == "only" end
   end
-  if scope.kind == "only" then return listed end
-  return not listed
+  return scope.kind == "except"
 end
 
 -- 2つの範囲に、両方の Hotkey が同時に有効になるアプリがあるか。

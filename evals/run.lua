@@ -89,7 +89,7 @@ end)
 scenario("missing", "実際に登録を1件落とすと起動テストが失敗する", function()
   local start = "local bound, failures = hotkeys.start(plan.hotkeys)"
   replace("init.lua", start, "table.remove(plan.hotkeys)\n" .. start)
-  check(worktree, false, "not ok - ", "tests/init_test.lua")
+  check(worktree, false, "not ok - init.lua は同梱の設定を検証して各機能を開始する")
 end)
 
 scenario("local", "手元だけの割り当てを前提にしたテストをコミット前に検出する", function()
@@ -152,17 +152,17 @@ end)
 
 scenario("modifier", "Option を離す前にコピーする退行をテストで検出する", function()
   replace("modules/fetch.lua", "mods.ctrl or mods.alt or mods.shift", "mods.ctrl or mods.shift")
-  check(worktree, false, "not ok - ", "tests/fetch_test.lua")
+  check(worktree, false, "not ok - 持ち帰るキーを変更しても修飾キーを離した後にだけコピーし", "alt を押したままコピーしない")
 end)
 
 scenario("typing", "ピンの後ろへの追記を拒否する旧挙動をテストで検出する", function()
   replace("modules/fetch.lua", "current < t.markedLength", "current ~= t.markedLength")
-  check(worktree, false, "not ok - ", "tests/fetch_test.lua", "追記")
+  check(worktree, false, "not ok - ピンの直後に書き足してから")
 end)
 
 scenario("fn", "コピーの送信前に押された fn を無視する退行を検出する", function()
   replace("modules/fetch.lua", "mods.shift or mods.fn then return end", "mods.shift then return end")
-  check(worktree, false, "not ok - ", "tests/fetch_test.lua")
+  check(worktree, false, "not ok - 持ち帰り開始後に fn を押し続けると")
 end)
 
 scenario("switcher", "単一ウィンドウを隠す前の AX 問い合わせを検出する", function()

@@ -5,6 +5,7 @@ local ui = require("modules.ui")
 local M = {}
 
 -- USB HID Keyboard/Keypad page（0x07）の usage ID。
+local KEYBOARD_PAGE = 0x700000000
 local HID_USAGE = {
   caps_lock = 0x39,
   escape = 0x29,
@@ -34,10 +35,6 @@ local function sortedKeys(map)
   for key in pairs(map) do table.insert(keys, key) end
   table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
   return keys
-end
-
-local function usage(name)
-  return 0x700000000 + HID_USAGE[name]
 end
 
 local function setUserKeyMapping(mappings)
@@ -76,19 +73,17 @@ function M.compile(remap, at)
       at:add("物理キー = \"変換後のキー\" の形で書いてください（例: caps_lock = \"left_control\"）")
     else
       local itemAt = at:at(from)
-      local fromKnown = HID_USAGE[from] ~= nil
-      local toKnown = type(to) == "string" and HID_USAGE[to] ~= nil
-      if not fromKnown then
+      local src, dst = HID_USAGE[from], HID_USAGE[to]
+      if not src then
         itemAt:add("変換できないキーです" .. report.hint(from, names))
       end
-      if not toKnown then
-        itemAt:add("変換先のキーが不明です: " .. tostring(to)
-          .. (type(to) == "string" and report.hint(to, names) or ""))
+      if not dst then
+        itemAt:add("変換先のキーが不明です: " .. tostring(to) .. report.hint(to, names))
       end
-      if fromKnown and toKnown then
+      if src and dst then
         table.insert(mappings, {
-          HIDKeyboardModifierMappingSrc = usage(from),
-          HIDKeyboardModifierMappingDst = usage(to),
+          HIDKeyboardModifierMappingSrc = KEYBOARD_PAGE + src,
+          HIDKeyboardModifierMappingDst = KEYBOARD_PAGE + dst,
         })
       end
     end

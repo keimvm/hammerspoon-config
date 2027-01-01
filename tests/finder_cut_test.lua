@@ -66,7 +66,9 @@ test.test("Finder Cut はコピーが反映されないまま待ち切ったら�
 
   finderCut.cut()
   local poll = state.timers[1]
-  for _ = 1, 50 do poll.callback() end
+  for _ = 1, 49 do poll.callback() end
+  test.equal(true, poll.running)
+  poll.callback()
   test.equal(false, poll.running)
 
   finderCut.paste()
@@ -79,7 +81,8 @@ test.test("Finder Cut は新しい切り取りで前の切り取りを取り消�
   finderCut.cut()
   finishCopy(state)
   finderCut.cut()
-  test.equal(false, state.timers[1].running, "前の待ちを止める")
+  finderCut.cut()
+  test.equal(false, state.timers[2].running, "前の待ちを止める")
 
   finderCut.paste()
   test.equal("cmd+v", (lastStroke(state)), "新しいコピーが反映されるまでは移動にしない")

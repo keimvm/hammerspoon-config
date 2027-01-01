@@ -26,7 +26,7 @@ git diff --check
 | Hotkey | send の繰り返しと once、run の Command と関数・失敗時の表示、only / except の切り替え、表示名とファイル名のどちらでも Scope が一致すること、登録・有効化できない組み合わせの報告、表示名 | [hotkeys_test.lua](../tests/hotkeys_test.lua) |
 | 貼り付けの予約 | 本文へのピンの入力・置換・取り消し、手動の移動、別ウィンドウ、入力欄と選択範囲の照合、コピーの成否と非公開の型、入力ソースの復帰、途中の操作・画面ロック・失敗時の解除、キーの重複と有効期間 | [fetch_test.lua](../tests/fetch_test.lua)、[preflight_test.lua](../tests/preflight_test.lua)、[init_test.lua](../tests/init_test.lua) |
 | アプリの照合 | 表示名とファイル名での一致、名前の一部だけでは一致しないこと、Dock に出るアプリの優先、最前面のアプリを先に確かめること、バンドルを持たないプロセスが混ざっても例外を出さないこと、AX を使わない最前面の判定 | [apps_test.lua](../tests/apps_test.lua) |
-| Safe Reload | 対象ファイルだけの監視、内容が同じ保存の無視、問題がある変更の拒否、Command からの強制再読み込み | [reloader_test.lua](../tests/reloader_test.lua) |
+| Safe Reload | 対象ファイルだけを監視し、同じ内容の保存を無視すること、設定に問題がある場合や `init.lua`・読み込み済みモジュールに構文エラーがある場合に再読み込みしないこと、Command からの強制再読み込み | [reloader_test.lua](../tests/reloader_test.lua) |
 | Input Remap・Input Source | hidutil に渡す変換、解除、失敗の記録、最前面アプリに応じた英数・かな、表示名とファイル名のどちらで書いたアプリでも切り替わること | [remap_test.lua](../tests/remap_test.lua)、[input_source_test.lua](../tests/input_source_test.lua) |
 | App Switcher | 起動、非表示、Space の優先、直前のウィンドウへの復帰、最小化中の除外、2回押しでの巡回と非表示の保留、再表示、Finder の非 standard window とデスクトップの区別、補助要素の除外、Space 取得失敗時の誤移動防止、タイトルのないダイアログの除外、画面上の window が1つのときに AX を使わず隠すこと、NSRunningApplication で隠せないときの代替、表示名がファイル名と違うアプリの非表示、名前の一部が同じだけのアプリを対象にしないこと、起動できないときの表示 | [app_switcher_test.lua](../tests/app_switcher_test.lua) |
 | Finder Cut | 切り取りでのコピーと移動での貼り付け、移動が1回だけなこと、後から別のものをコピーした・コピーが反映されない・切り取っていない場合の通常の貼り付け、文字の入力欄と Finder 以外での通常の操作、AX の上限と失敗時の通常操作、最前面アプリへ直接送ること、Finder が最前面の間だけ有効なこと | [finder_cut_test.lua](../tests/finder_cut_test.lua)、[init_test.lua](../tests/init_test.lua) |

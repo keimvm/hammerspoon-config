@@ -24,10 +24,21 @@ function M.contains(text, fragment, message)
   error(message or string.format("expected %s to contain %s", render(text), render(fragment)), 2)
 end
 
-function M.resetModules()
-  for name in pairs(package.loaded) do
-    if name:match("^modules%.") then package.loaded[name] = nil end
-  end
+function M.writeFile(path, content)
+  local file = assert(io.open(path, "w"))
+  assert(file:write(content))
+  assert(file:close())
+end
+
+function M.tempFile(content)
+  local path = string.format(
+    "%s/hammerspoon-test-%d-%d.lua",
+    (os.getenv("TMPDIR") or "/tmp"):gsub("/$", ""),
+    os.time(),
+    math.random(1000000)
+  )
+  M.writeFile(path, content)
+  return path
 end
 
 function M.run(quiet)

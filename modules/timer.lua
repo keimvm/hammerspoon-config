@@ -97,9 +97,7 @@ local function start(row)
   local menubar = hs.menubar.new()
   if menubar then
     menubar:setTitle(formatRemaining(row.seconds))
-    menubar:setMenu(function()
-      return { { title = "キャンセル", fn = stop } }
-    end)
+    menubar:setMenu({ { title = "キャンセル", fn = stop } })
   end
 
   running = {
@@ -124,7 +122,6 @@ end
 local function ensureChooser()
   if chooser then return end
 
-  -- 行を選んでも、Esc などで閉じても呼ばれる。
   chooser = ui.chooser(function(row)
     unitToggle:disable()
     if row and row.seconds then start(row) end
@@ -152,15 +149,11 @@ local function show()
   unitToggle:enable()
 end
 
-local function hide()
-  chooser:hide()
-  unitToggle:disable()
-end
-
 -- 入力画面を開く。開いていれば閉じる。実行中の countdown は続く。
 function M.toggle()
   if chooser and chooser:isVisible() then
-    hide()
+    chooser:hide()
+    unitToggle:disable()
   else
     show()
   end
@@ -172,8 +165,6 @@ function M.remainingText()
   return formatRemaining(math.max(remainingSeconds(), 0))
 end
 
-function M.cancel()
-  stop()
-end
+M.cancel = stop
 
 return M

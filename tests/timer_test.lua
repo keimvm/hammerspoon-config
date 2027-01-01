@@ -1,16 +1,19 @@
 local test = require("tests.test_helper")
 local fakeHs = require("tests.support.fake_hs")
 
-local function setup()
-  local hs, state = fakeHs.install()
-  state.now = 1000
-  return hs, state
+local function openTimer()
+  local _, state = fakeHs.install()
+  local timer = require("modules.timer")
+  timer.toggle()
+  return state, state.choosers[1], timer
 end
 
-local function repeatingTimer(state)
-  for _, timer in ipairs(state.timers) do
-    if timer.interval then return timer end
-  end
+local function advance(state, seconds)
+  local timer = state.timers[#state.timers]
+  test.equal(1, timer.interval)
+  test.equal(true, timer.running)
+  state.now = state.now + seconds
+  timer.callback()
 end
 
 local function activeMenubar(state)
@@ -21,46 +24,27 @@ local function activeMenubar(state)
   return item
 end
 
-local function hotkeyFor(state, key)
-  for _, hotkey in ipairs(state.hotkeys) do
-    if hotkey.key == key then return hotkey end
-  end
-end
-
-local function cancelMenu(menubar)
-  local menu = menubar.menu
-  if type(menu) == "function" then menu = menu() end
-  menu[1].fn()
-end
-
 local function typeQuery(chooser, query)
   chooser.queryValue = query
   chooser.queryChangedFn(query)
 end
 
-local function startFromQuery(state, query)
-  local timer = require("modules.timer")
-  timer.toggle()
-  local chooser = state.choosers[#state.choosers]
+local function startTimer(query)
+  local state, chooser, timer = openTimer()
   typeQuery(chooser, query)
   chooser:select(1)
-  return chooser
+  return state, chooser, timer
 end
 
 test.test("Timer は開くと分の入力範囲を示して開始行を出さない", function()
-  local _, state = setup()
-  require("modules.timer").toggle()
-
-  local chooser = state.choosers[1]
+  local _, chooser = openTimer()
   test.equal(true, chooser.visible)
   test.equal("分（1〜180）", chooser.placeholderTextValue)
   test.equal(0, #chooser.currentChoices)
 end)
 
 test.test("Timer は有効な分数で開始行を出す", function()
-  local _, state = setup()
-  require("modules.timer").toggle()
-  local chooser = state.choosers[1]
+  local _, chooser = openTimer()
   typeQuery(chooser, "25")
 
   test.equal(1, #chooser.currentChoices)
@@ -68,10 +52,8 @@ test.test("Timer は有効な分数で開始行を出す", function()
 end)
 
 test.test("Timer は Tab で数値を保ったまま分と秒を往復する", function()
-  local _, state = setup()
-  require("modules.timer").toggle()
-  local chooser = state.choosers[1]
-  local tabHotkey = hotkeyFor(state, "tab")
+  local state, chooser = openTimer()
+  local tabHotkey = state.hotkeyFor("tab")
   typeQuery(chooser, "90")
 
   test.truthy(tabHotkey, "Tab Hotkey がありません")
@@ -88,9 +70,7 @@ test.test("Timer は Tab で数値を保ったまま分と秒を往復する", f
 end)
 
 test.test("Timer は s で秒に切り替え欄から取り除く", function()
-  local _, state = setup()
-  require("modules.timer").toggle()
-  local chooser = state.choosers[1]
+  local _, chooser = openTimer()
   typeQuery(chooser, "90s")
 
   test.equal("90", chooser.queryValue)
@@ -99,9 +79,7 @@ test.test("Timer は s で秒に切り替え欄から取り除く", function()
 end)
 
 test.test("Timer は m で分に戻す", function()
-  local _, state = setup()
-  require("modules.timer").toggle()
-  local chooser = state.choosers[1]
+  local _, chooser = openTimer()
   typeQuery(chooser, "90s")
   typeQuery(chooser, "90m")
 
@@ -111,10 +89,7 @@ test.test("Timer は m で分に戻す", function()
 end)
 
 test.test("Timer は単位記号以外を別の時間値へ変換しない", function()
-  local _, state = setup()
-  local timer = require("modules.timer")
-  timer.toggle()
-  local chooser = state.choosers[1]
+  local state, chooser = openTimer()
 
   typeQuery(chooser, "1.5")
   test.equal("1.5", chooser.queryValue)
@@ -125,73 +100,57 @@ test.test("Timer は単位記号以外を別の時間値へ変換しない", fun
 end)
 
 test.test("Timer は空では候補を出さず範囲外では許容範囲を示す", function()
-  local _, state = setup()
-  local timer = require("modules.timer")
-  timer.toggle()
-  local chooser = state.choosers[1]
+  local state, chooser, timer = openTimer()
 
   typeQuery(chooser, "")
   test.equal(0, #chooser.currentChoices)
 
-  typeQuery(chooser, "0")
-  test.equal(1, #chooser.currentChoices)
-  test.equal("1〜180分で入力してください", chooser.currentChoices[1].text)
-  chooser:select(1)
-  test.equal(0, #state.menubars)
-
-  timer.toggle()
-  chooser = state.choosers[1]
-  typeQuery(chooser, "181")
-  test.equal(1, #chooser.currentChoices)
-  test.equal("1〜180分で入力してください", chooser.currentChoices[1].text)
-  chooser:select(1)
-  test.equal(0, #state.menubars)
-
-  timer.toggle()
-  chooser = state.choosers[1]
-  hotkeyFor(state, "tab").pressedFn()
-  typeQuery(chooser, "10801")
-  test.equal(1, #chooser.currentChoices)
-  test.equal("1〜10800秒で入力してください", chooser.currentChoices[1].text)
-  chooser:select(1)
-  test.equal(0, #state.menubars)
+  for index, case in ipairs({
+    { query = "0", message = "1〜180分で入力してください" },
+    { query = "181", message = "1〜180分で入力してください" },
+    { query = "10801", message = "1〜10800秒で入力してください", seconds = true },
+  }) do
+    if index > 1 then timer.toggle() end
+    if case.seconds then state.hotkeyFor("tab").pressedFn() end
+    typeQuery(chooser, case.query)
+    test.equal(1, #chooser.currentChoices, case.query)
+    test.equal(case.message, chooser.currentChoices[1].text, case.query)
+    chooser:select(1)
+    test.equal(0, #state.menubars, case.query)
+  end
 end)
 
 test.test("Timer は Enter でメニューバーに残り時間を出す", function()
-  local _, state = setup()
-  startFromQuery(state, "25")
+  local state = startTimer("25")
 
   local menubar = activeMenubar(state)
   test.truthy(menubar, "メニューバーがありません")
   test.equal("25:00", menubar.title)
-  test.equal(false, hotkeyFor(state, "tab").enabled)
+  test.equal(false, state.hotkeyFor("tab").enabled)
 end)
 
 test.test("Timer は1秒ごとに残り時間を減らす", function()
-  local _, state = setup()
-  startFromQuery(state, "25")
-  state.now = state.now + 1
-  repeatingTimer(state).callback()
+  local state = startTimer("25")
+  advance(state, 1)
 
+  test.equal("24:59", activeMenubar(state).title)
+  advance(state, 0.25)
   test.equal("24:59", activeMenubar(state).title)
 end)
 
 test.test("Timer は1秒の countdown を 0:01 のまま完了し無期限 alert を出す", function()
-  local _, state = setup()
-  local timer = require("modules.timer")
-  timer.toggle()
-  local chooser = state.choosers[1]
+  local state, chooser = openTimer()
   typeQuery(chooser, "1")
-  hotkeyFor(state, "tab").pressedFn()
+  state.hotkeyFor("tab").pressedFn()
   chooser:select(1)
 
   local menubar = activeMenubar(state)
   test.equal("0:01", menubar.title)
 
-  state.now = state.now + 1
-  repeatingTimer(state).callback()
+  advance(state, 1)
 
   test.equal(true, menubar.deleted)
+  test.equal(false, state.timers[1].running)
   test.equal(nil, activeMenubar(state))
   test.equal("0:01", menubar.title)
   test.equal(1, #state.alerts)
@@ -206,11 +165,11 @@ test.test("Timer は1秒の countdown を 0:01 のまま完了し無期限 alert
 end)
 
 test.test("Timer は完了音を読み込めなくても alert を出す", function()
-  local _, state = setup()
+  local state, chooser = openTimer()
   state.soundUnavailable = true
-  startFromQuery(state, "1s")
-  state.now = state.now + 1
-  repeatingTimer(state).callback()
+  typeQuery(chooser, "1s")
+  chooser:select(1)
+  advance(state, 1)
 
   test.equal(1, #state.soundRequests)
   test.equal("Tink", state.soundRequests[1])
@@ -219,16 +178,14 @@ test.test("Timer は完了音を読み込めなくても alert を出す", funct
 end)
 
 test.test("Timer の完了 alert は画面クリックまで表示し click を通す", function()
-  local _, state = setup()
-  startFromQuery(state, "1s")
-  state.now = state.now + 1
-  repeatingTimer(state).callback()
+  local state = startTimer("1s")
+  advance(state, 1)
 
   local dismissTap = state.eventtaps[1]
   test.equal(3, #dismissTap.watchedTypes)
   test.equal(false, state.alertDetails[1].closed)
 
-  local suppressClick = dismissTap.callback()
+  local suppressClick = dismissTap:send("leftMouseDown")
   test.equal(false, suppressClick)
   test.equal(true, state.alertDetails[1].closed)
   test.equal(1, #state.closedAlerts)
@@ -237,59 +194,54 @@ test.test("Timer の完了 alert は画面クリックまで表示し click を�
 end)
 
 test.test("Timer は分で開始した完了 alert に当初の長さを入れる", function()
-  local _, state = setup()
-  startFromQuery(state, "25")
-  state.now = state.now + 25 * 60
-  repeatingTimer(state).callback()
+  local state = startTimer("25")
+  advance(state, 25 * 60)
 
   test.equal("25分が経過しました", state.alerts[1])
   test.equal(nil, activeMenubar(state))
 end)
 
 test.test("Timer は秒開始の残りを分:秒で表示する", function()
-  local _, state = setup()
-  startFromQuery(state, "90s")
+  local state = startTimer("90s")
 
   test.equal("1:30", activeMenubar(state).title)
 end)
 
 test.test("Timer は180分を 180:00 で表示する", function()
-  local _, state = setup()
-  startFromQuery(state, "180")
+  local state = startTimer("180")
 
   test.equal("180:00", activeMenubar(state).title)
 end)
 
 test.test("Timer は走行中の Enter で置き換え alert を出さない", function()
-  local _, state = setup()
-  startFromQuery(state, "25")
-  startFromQuery(state, "1")
+  local state, chooser, timer = startTimer("25")
+  timer.toggle()
+  typeQuery(chooser, "1")
+  chooser:select(1)
 
   test.equal("1:00", activeMenubar(state).title)
   test.equal(true, state.menubars[1].deleted)
+  test.equal(false, state.timers[1].running)
   test.equal(0, #state.alerts)
   test.equal(0, #state.playedSounds)
 end)
 
 test.test("Timer はメニューのキャンセルで止め alert を出さない", function()
-  local _, state = setup()
-  startFromQuery(state, "25")
+  local state = startTimer("25")
   local menubar = activeMenubar(state)
-  cancelMenu(menubar)
+  menubar.menu[1].fn()
 
   test.equal(true, menubar.deleted)
+  test.equal(false, state.timers[1].running)
   test.equal(nil, activeMenubar(state))
   test.equal(0, #state.alerts)
   test.equal(0, #state.playedSounds)
 end)
 
 test.test("Timer は入力中の再トグルで閉じて走行を続ける", function()
-  local _, state = setup()
-  startFromQuery(state, "25")
-  local timer = require("modules.timer")
+  local state, chooser, timer = startTimer("25")
   timer.toggle()
-  local chooser = state.choosers[1]
-  local tabHotkey = hotkeyFor(state, "tab")
+  local tabHotkey = state.hotkeyFor("tab")
   test.equal(true, chooser.visible)
   test.equal("分（1〜180）", chooser.placeholderTextValue)
   test.equal(true, tabHotkey.enabled)
@@ -301,43 +253,37 @@ test.test("Timer は入力中の再トグルで閉じて走行を続ける", fun
 end)
 
 test.test("Timer は毎回分で開き直す", function()
-  local _, state = setup()
-  local timer = require("modules.timer")
-  timer.toggle()
-  typeQuery(state.choosers[1], "s")
+  local _, chooser, timer = openTimer()
+  typeQuery(chooser, "s")
   timer.toggle()
   timer.toggle()
 
-  test.equal("分（1〜180）", state.choosers[1].placeholderTextValue)
-  test.equal("", state.choosers[1].queryValue)
-  test.equal(0, #state.choosers[1].currentChoices)
+  test.equal("分（1〜180）", chooser.placeholderTextValue)
+  test.equal("", chooser.queryValue)
+  test.equal(0, #chooser.currentChoices)
 end)
 
 test.test("Timer は壁時計で残り時間を合わせる", function()
-  local _, state = setup()
-  startFromQuery(state, "10")
-  state.now = state.now + 8 * 60
-  repeatingTimer(state).callback()
+  local state = startTimer("10")
+  advance(state, 8 * 60)
 
   test.equal("2:00", activeMenubar(state).title)
 end)
 
 test.test("Timer は期限を過ぎた壁時計で完了する", function()
-  local _, state = setup()
-  startFromQuery(state, "5")
-  state.now = state.now + 5 * 60 + 30
-  repeatingTimer(state).callback()
+  local state = startTimer("5")
+  advance(state, 5 * 60 + 30)
 
   test.equal(nil, activeMenubar(state))
   test.equal("5分が経過しました", state.alerts[1])
 end)
 
 test.test("Timer は実行中だけ残り時間を返し、cancel で止める", function()
-  local _, state = setup()
-  local timer = require("modules.timer")
+  local state, chooser, timer = openTimer()
   test.equal(nil, timer.remainingText())
 
-  startFromQuery(state, "10")
+  typeQuery(chooser, "10")
+  chooser:select(1)
   state.now = state.now + 61
   test.equal("8:59", timer.remainingText())
 
@@ -348,10 +294,8 @@ test.test("Timer は実行中だけ残り時間を返し、cancel で止める",
 end)
 
 test.test("Timer は入力画面が閉じているのに Tab が有効なら、単位を変えずに無効へ戻す", function()
-  local _, state = setup()
-  require("modules.timer").toggle()
-  local chooser = state.choosers[1]
-  local tabHotkey = hotkeyFor(state, "tab")
+  local state, chooser = openTimer()
+  local tabHotkey = state.hotkeyFor("tab")
 
   -- callback が呼ばれないまま閉じたことにする。
   chooser.visible = false
