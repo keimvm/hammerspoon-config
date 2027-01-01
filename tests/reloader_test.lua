@@ -5,26 +5,10 @@ local VALID = 'return { hotkeys = { { "ctrl+i", send = "up" } } }'
 local VALID_CHANGED = 'return { hotkeys = { { "ctrl+j", send = "left" } } }'
 local INVALID = 'return { hotkeys = { { "ctrl+i" } } }'
 
-local function tempPath()
-  return string.format(
-    "%s/hammerspoon-reloader-%d-%d.lua",
-    (os.getenv("TMPDIR") or "/tmp"):gsub("/$", ""),
-    os.time(),
-    math.random(1000000)
-  )
-end
-
-local function write(path, content)
-  local file = assert(io.open(path, "w"))
-  file:write(content)
-  file:close()
-end
-
 -- 一時ファイルを config.lua に見立てて監視を始める。
 local function watch(content, applied)
   local hs, state = fakeHs.install()
-  local path = tempPath()
-  write(path, content)
+  local path = test.tempFile(content)
   local reloader = require("modules.reloader")
   reloader.watch(path, applied ~= false)
   return {
@@ -33,7 +17,7 @@ local function watch(content, applied)
     path = path,
     reloader = reloader,
     save = function(newContent)
-      write(path, newContent)
+      test.writeFile(path, newContent)
       state.pathwatchers[1].callback({ path })
       state.delayedTimers[1]:fire()
     end,
@@ -105,6 +89,23 @@ test.test("Safe Reload は起動時に適用できなかった場合もその旨
   test.contains(env.state.alerts[1], "（設定はまだ適用されていません）")
   test.contains(env.state.alerts[1], "hotkey: 不明な項目です（もしかして hotkeys）")
   env.close()
+end)
+
+test.test("Safe Reload は init.lua や読み込み済みのモジュールに構文エラーがあれば再読み込みしない", function()
+  for _, file in ipairs({ "init.lua", "modules/reloader.lua" }) do
+    local env = watch(VALID)
+    local original = loadfile
+    loadfile = function(path, ...)
+      if path == env.hs.configdir .. "/" .. file then return load("return {", "@" .. path) end
+      return original(path, ...)
+    end
+    local ok, err = pcall(env.save, VALID_CHANGED)
+    loadfile = original
+    env.close()
+    assert(ok, err)
+    test.equal(0, env.state.reloadCount)
+    test.contains(env.state.alerts[1], file)
+  end
 end)
 
 test.test("Safe Reload は Command から呼ぶと内容が同じでも再読み込みする", function()

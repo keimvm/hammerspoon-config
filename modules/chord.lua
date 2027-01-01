@@ -28,7 +28,6 @@ local function modifierNames()
   for name in pairs(MODIFIER_ALIASES) do
     if name:match("^%a+$") then table.insert(names, name) end
   end
-  table.sort(names)
   return names
 end
 
@@ -37,18 +36,13 @@ local function keyNames()
   for name in pairs(hs.keycodes.map) do
     if type(name) == "string" then table.insert(names, name) end
   end
-  table.sort(names)
   return names
 end
 
 -- hs.keycodes.map にある名前へ正規化する。見つからなければ nil。
 local function keyName(key)
-  if key == "" then return nil end
-  local map = hs.keycodes.map
   local lowered = string.lower(key)
-  if map[lowered] ~= nil then return lowered end
-  if map[key] ~= nil then return key end
-  return nil
+  if hs.keycodes.map[lowered] ~= nil then return lowered end
 end
 
 -- "+" で区切り、修飾キーの並びとキーに分ける。

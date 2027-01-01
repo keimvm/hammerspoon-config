@@ -29,6 +29,7 @@ test.test("Input Remap は設定を hidutil の UserKeyMapping として名前�
   test.equal(true, state.tasks[1].started)
   test.equal("property", state.tasks[1].args[1])
   test.equal("--set", state.tasks[1].args[2])
+  test.equal("<encoded-json>", state.tasks[1].args[3])
 
   local mappings = mappingsOf(state)
   test.equal(4, #mappings)

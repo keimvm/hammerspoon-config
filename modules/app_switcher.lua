@@ -118,14 +118,13 @@ local function returnTarget(app, candidates)
   return findById(pool, focusedWindowId(app)) or pool[1]
 end
 
--- 巡回は重なり順ではなく ID 順にする。前面に出すたびに重なり順が変わるため。
-local function nextInCycle(candidates, currentId)
-  local sorted = { table.unpack(candidates) }
-  table.sort(sorted, function(a, b) return a.id < b.id end)
-  for index, candidate in ipairs(sorted) do
-    if candidate.id == currentId then return sorted[index % #sorted + 1] end
+-- 前面に出すたびに重なり順が変わるため、巡回用の一覧だけを ID 順に並べ替える。
+local function nextInCycle(visible, currentId)
+  table.sort(visible, function(a, b) return a.id < b.id end)
+  for index, candidate in ipairs(visible) do
+    if candidate.id == currentId then return visible[index % #visible + 1] end
   end
-  return sorted[1]
+  return visible[1]
 end
 
 local function focus(app, window)

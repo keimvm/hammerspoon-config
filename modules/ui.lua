@@ -21,7 +21,6 @@ local function dismissSticky()
   end
 end
 
--- 少しのあいだだけ表示する。
 function M.toast(text, seconds)
   return hs.alert.show(text, seconds or 1.5)
 end
@@ -64,6 +63,7 @@ function M.problems(title, problems)
 end
 
 -- 暗い背景の chooser を作る。options: width, rows, placeholder, searchSubText。
+-- Esc などで行を選ばずに閉じたときも、行に nil を渡して callback が呼ばれる。
 function M.chooser(callback, options)
   options = options or {}
   local chooser = hs.chooser.new(callback)

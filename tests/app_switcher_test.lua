@@ -1,12 +1,6 @@
 local test = require("tests.test_helper")
 local fakeHs = require("tests.support.fake_hs")
 
-local function loadAppSwitcher(hs)
-  _G.hs = hs
-  test.resetModules()
-  return require("modules.app_switcher")
-end
-
 local function registerRunningApp(state, appName, options)
   local app = fakeHs.app(appName, options)
   state.applications[appName] = app
@@ -14,28 +8,29 @@ local function registerRunningApp(state, appName, options)
 end
 
 test.test("App Switcher は候補が1つでも所属 Space があれば移動する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(10, { spaces = { 2 } })
   registerRunningApp(state, "Finder", { windows = { window } })
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
   test.equal(1, window.focusCount)
+  test.equal(1, window.raiseCount)
   test.equal(0, #state.logs)
 end)
 
 test.test("App Switcher は重なり順で一番上の window へ戻り、一覧の順番を変更しない", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local top = fakeHs.window(20, { standard = false })
   local below = fakeHs.window(10, { standard = false })
   local app = registerRunningApp(state, "Finder", { windows = { top, below } })
   function app:mainWindow() return nil end
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
   test.equal(1, top.focusCount)
   test.equal(0, below.focusCount)
   test.equal(top, app.windows[1])
 end)
 
 test.test("App Switcher は巡回の sort で比較ごとに window ID を取得し直さない", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local windows = {}
   local idReads = 0
   for id = 64, 1, -1 do
@@ -49,7 +44,7 @@ test.test("App Switcher は巡回の sort で比較ごとに window ID を取得
   registerRunningApp(state, "Finder", {
     frontmost = true, windows = windows, focusedWindow = windows[1],
   })
-  local appSwitcher = loadAppSwitcher(hs)
+  local appSwitcher = require("modules.app_switcher")
   appSwitcher.toggleOrCycle("Finder")
   state.now = state.now + 0.1
   idReads = 0
@@ -59,16 +54,16 @@ test.test("App Switcher は巡回の sort で比較ごとに window ID を取得
 end)
 
 test.test("App Switcher は未起動の app を launch する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
 
-  loadAppSwitcher(hs).toggleOrCycle("Codex")
+  require("modules.app_switcher").toggleOrCycle("Codex")
 
   test.equal(1, #state.launchedApps)
   test.equal("Codex", state.launchedApps[1])
 end)
 
 test.test("App Switcher は frontmost app を hide する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(7)
   local app = registerRunningApp(state, "Codex", {
     frontmost = true,
@@ -76,13 +71,13 @@ test.test("App Switcher は frontmost app を hide する", function()
     focusedWindow = window,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Codex")
+  require("modules.app_switcher").toggleOrCycle("Codex")
 
   test.equal(true, app.hidden)
 end)
 
 test.test("App Switcher は他のアプリから戻ると直前に使った window を前面に出す", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local otherSpace = fakeHs.window(5, { spaces = { 2 } })
   local first = fakeHs.window(10, { spaces = { 1 } })
   local second = fakeHs.window(20, { spaces = { 1 } })
@@ -92,7 +87,7 @@ test.test("App Switcher は他のアプリから戻ると直前に使った wind
   })
   state.activeSpaces = { main = 1 }
 
-  local appSwitcher = loadAppSwitcher(hs)
+  local appSwitcher = require("modules.app_switcher")
   appSwitcher.toggleOrCycle("Codex")
   test.equal(true, app.activated)
   test.equal(1, first.focusCount)
@@ -112,14 +107,14 @@ end)
 
 test.test("App Switcher は隠した後の再表示で、隠したときの window を前面に出す", function()
   for _, hideByHotkey in ipairs({ true, false }) do
-    local hs, state = fakeHs.new()
+    local _, state = fakeHs.install()
     local first = fakeHs.window(10)
     local second = fakeHs.window(20)
     local app = registerRunningApp(state, "Codex", {
       frontmost = true, windows = { second, first }, focusedWindow = second,
     })
 
-    local appSwitcher = loadAppSwitcher(hs)
+    local appSwitcher = require("modules.app_switcher")
     if hideByHotkey then
       appSwitcher.toggleOrCycle("Codex")
       state.timers[1].callback()
@@ -136,14 +131,14 @@ test.test("App Switcher は隠した後の再表示で、隠したときの wind
 end)
 
 test.test("App Switcher は戻り先に最小化中の window を選ばない", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local minimized = fakeHs.window(20, { minimized = true })
   local visible = fakeHs.window(10)
   registerRunningApp(state, "Codex", {
     windows = { minimized, visible }, focusedWindow = minimized,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Codex")
+  require("modules.app_switcher").toggleOrCycle("Codex")
 
   test.equal(1, visible.focusCount)
   test.equal(0, minimized.focusCount)
@@ -151,14 +146,14 @@ test.test("App Switcher は戻り先に最小化中の window を選ばない", 
 end)
 
 test.test("App Switcher は最前面で1回だけ押すと、2回押しの間隔を待ってから隠す", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local first = fakeHs.window(10)
   local second = fakeHs.window(20)
   local app = registerRunningApp(state, "Codex", {
     frontmost = true, windows = { first, second }, focusedWindow = first,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Codex")
+  require("modules.app_switcher").toggleOrCycle("Codex")
 
   test.equal(false, app.hidden)
   test.equal(1, #state.timers)
@@ -169,7 +164,7 @@ test.test("App Switcher は最前面で1回だけ押すと、2回押しの間隔
 end)
 
 test.test("App Switcher は最前面で続けて押すと、隠さずに次の window へ進む", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local first = fakeHs.window(10)
   local second = fakeHs.window(20)
   local third = fakeHs.window(30, { minimized = true })
@@ -178,7 +173,7 @@ test.test("App Switcher は最前面で続けて押すと、隠さずに次の w
     frontmost = true, windows = { second, first, third, fourth }, focusedWindow = second,
   })
 
-  local appSwitcher = loadAppSwitcher(hs)
+  local appSwitcher = require("modules.app_switcher")
   appSwitcher.toggleOrCycle("Codex")
   state.now = state.now + 0.2
   appSwitcher.toggleOrCycle("Codex")
@@ -204,21 +199,21 @@ test.test("App Switcher は最前面で続けて押すと、隠さずに次の w
 end)
 
 test.test("App Switcher は最前面の window が1つなら待たずに隠す", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(10)
   local minimized = fakeHs.window(20, { minimized = true })
   local app = registerRunningApp(state, "Codex", {
     frontmost = true, windows = { window, minimized }, focusedWindow = window,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Codex")
+  require("modules.app_switcher").toggleOrCycle("Codex")
 
   test.equal(true, app.hidden)
   test.equal(0, #state.timers)
 end)
 
 test.test("App Switcher はタイトルのないダイアログを window として数えず、待たずに隠す", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(10)
   -- Zed が最前面のときに出る、タイトルのない小さな浮動ウィンドウ。
   local popup = fakeHs.window(20, { standard = false, title = "" })
@@ -227,7 +222,7 @@ test.test("App Switcher はタイトルのないダイアログを window とし
     frontmost = true, windows = { popup, window }, focusedWindow = window,
   })
 
-  local appSwitcher = loadAppSwitcher(hs)
+  local appSwitcher = require("modules.app_switcher")
   appSwitcher.toggleOrCycle("Zed")
   test.equal(true, app.hidden)
   test.equal(0, #state.timers)
@@ -242,7 +237,7 @@ test.test("App Switcher はタイトルのないダイアログを window とし
 end)
 
 test.test("App Switcher は画面上の window が1つなら AX で調べずに隠す", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(10)
   local app = registerRunningApp(state, "Zed", {
     pid = 42, frontmost = true, windows = { window }, focusedWindow = window,
@@ -258,21 +253,22 @@ test.test("App Switcher は画面上の window が1つなら AX で調べずに�
     { kCGWindowOwnerPID = 7, kCGWindowLayer = 0, kCGWindowAlpha = 1 },
   }
 
-  loadAppSwitcher(hs).toggleOrCycle("Zed")
+  require("modules.app_switcher").toggleOrCycle("Zed")
 
+  test.equal(true, state.windowListAll)
   test.equal(true, app.hidden)
   test.equal(0, #state.timers)
 end)
 
 test.test("App Switcher は NSRunningApplication で隠せなければ app:hide() で隠す", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(10)
   local app = registerRunningApp(state, "Codex", {
     frontmost = true, windows = { window }, focusedWindow = window,
   })
   state.hideScriptFails = true
 
-  loadAppSwitcher(hs).toggleOrCycle("Codex")
+  require("modules.app_switcher").toggleOrCycle("Codex")
 
   test.equal(1, #state.hideScripts)
   test.equal(true, app.hidden)
@@ -287,7 +283,7 @@ test.test("App Switcher は画面上の window が2つ以上か取得できな�
     },
     false,
   }) do
-    local hs, state = fakeHs.new()
+    local _, state = fakeHs.install()
     local first = fakeHs.window(10)
     local second = fakeHs.window(20)
     local app = registerRunningApp(state, "Zed", {
@@ -295,7 +291,7 @@ test.test("App Switcher は画面上の window が2つ以上か取得できな�
     })
     state.windowList = windowList
 
-    loadAppSwitcher(hs).toggleOrCycle("Zed")
+    require("modules.app_switcher").toggleOrCycle("Zed")
 
     test.equal(false, app.hidden)
     test.equal(1, #state.timers)
@@ -303,7 +299,7 @@ test.test("App Switcher は画面上の window が2つ以上か取得できな�
 end)
 
 test.test("App Switcher は非表示の保留中に別アプリの Hotkey が押されたら、すぐ隠してから切り替える", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local codex = registerRunningApp(state, "Codex", {
     frontmost = true, windows = { fakeHs.window(10), fakeHs.window(20) },
   })
@@ -311,7 +307,7 @@ test.test("App Switcher は非表示の保留中に別アプリの Hotkey が押
   local finderWindow = fakeHs.window(30)
   registerRunningApp(state, "Finder", { windows = { finderWindow } })
 
-  local appSwitcher = loadAppSwitcher(hs)
+  local appSwitcher = require("modules.app_switcher")
   appSwitcher.toggleOrCycle("Codex")
   state.now = state.now + 0.1
   appSwitcher.toggleOrCycle("Finder")
@@ -322,7 +318,7 @@ test.test("App Switcher は非表示の保留中に別アプリの Hotkey が押
 end)
 
 test.test("App Switcher は各 display で現在表示中の Space にある window を優先する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local otherSpace = fakeHs.window(10, { spaces = { 2 } })
   local currentSpace = fakeHs.window(20, { spaces = { 3 } })
   registerRunningApp(state, "Finder", {
@@ -330,14 +326,14 @@ test.test("App Switcher は各 display で現在表示中の Space にある win
   })
   state.activeSpaces = { main = 1, secondary = 3 }
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(0, otherSpace.focusCount)
   test.equal(1, currentSpace.focusCount)
 end)
 
 test.test("App Switcher は別 Space の直前の window を activate せず対象を再表示する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local otherSpace = fakeHs.window(10, { spaces = { 2 } })
   local pressedSpace = fakeHs.window(20, { spaces = { 1 } })
   local app = registerRunningApp(state, "Finder", {
@@ -355,7 +351,7 @@ test.test("App Switcher は別 Space の直前の window を activate せず対�
   end
   state.activeSpaces = { main = 1 }
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(0, otherSpace.focusCount)
   test.equal(1, pressedSpace.focusCount)
@@ -364,7 +360,7 @@ test.test("App Switcher は別 Space の直前の window を activate せず対�
 end)
 
 test.test("App Switcher は Finder の非 standard window も全候補から Space で選ぶ", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local otherSpace = fakeHs.window(10, { standard = false, spaces = { 2 } })
   local currentSpace = fakeHs.window(20, { standard = false, spaces = { 1 } })
   local desktop = fakeHs.window(0, { standard = false, role = "AXScrollArea", spaces = {} })
@@ -373,7 +369,7 @@ test.test("App Switcher は Finder の非 standard window も全候補から Spa
     focusedWindow = otherSpace,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(1, currentSpace.focusCount)
   test.equal(0, otherSpace.focusCount)
@@ -382,19 +378,19 @@ test.test("App Switcher は Finder の非 standard window も全候補から Spa
 end)
 
 test.test("App Switcher は別 Space の standard window より現在の非 standard window を優先する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local otherSpace = fakeHs.window(10, { spaces = { 2 } })
   local currentSpace = fakeHs.window(20, { standard = false, spaces = { 1 } })
   registerRunningApp(state, "Finder", { windows = { otherSpace, currentSpace } })
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(1, currentSpace.focusCount)
   test.equal(0, otherSpace.focusCount)
 end)
 
 test.test("App Switcher は現在表示中の Space に window がなければ別 Space の一番上の window へ移動する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local top = fakeHs.window(20, { spaces = { 2 } })
   local below = fakeHs.window(10, { spaces = { 2 } })
   registerRunningApp(state, "Finder", {
@@ -402,14 +398,14 @@ test.test("App Switcher は現在表示中の Space に window がなければ�
   })
   state.activeSpaces = { main = 1 }
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(1, top.focusCount)
   test.equal(0, below.focusCount)
 end)
 
 test.test("App Switcher は app 全体を hide した後も Hotkey を押した Space の window を表示する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local firstSpace = fakeHs.window(10, { spaces = { 1 } })
   local secondSpace = fakeHs.window(20, { spaces = { 2 } })
   local app = registerRunningApp(state, "Finder", {
@@ -419,7 +415,7 @@ test.test("App Switcher は app 全体を hide した後も Hotkey を押した 
   })
   state.activeSpaces = { main = 1 }
 
-  local appSwitcher = loadAppSwitcher(hs)
+  local appSwitcher = require("modules.app_switcher")
   appSwitcher.toggleOrCycle("Finder")
   test.equal(true, app.hidden)
 
@@ -432,7 +428,7 @@ test.test("App Switcher は app 全体を hide した後も Hotkey を押した 
 end)
 
 test.test("App Switcher は現在表示中の Space にある minimized window を優先して復帰する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local otherSpace = fakeHs.window(10, { spaces = { 2 } })
   local currentSpace = fakeHs.window(20, { minimized = true, spaces = { 1 } })
   registerRunningApp(state, "Finder", {
@@ -440,7 +436,7 @@ test.test("App Switcher は現在表示中の Space にある minimized window �
   })
   state.activeSpaces = { main = 1 }
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(false, currentSpace.minimized)
   test.equal(1, currentSpace.focusCount)
@@ -448,7 +444,7 @@ test.test("App Switcher は現在表示中の Space にある minimized window �
 end)
 
 test.test("App Switcher は active Space の取得失敗時に別 Space へ移動しない", function()
-  local hs, state = fakeHs.new()
+  local hs, state = fakeHs.install()
   local otherSpace = fakeHs.window(10, { spaces = { 2 } })
   local currentSpace = fakeHs.window(20, { spaces = { 1 } })
   registerRunningApp(state, "Finder", {
@@ -458,7 +454,7 @@ test.test("App Switcher は active Space の取得失敗時に別 Space へ移�
     error("active space unavailable")
   end
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(0, otherSpace.focusCount)
   test.equal(0, currentSpace.focusCount)
@@ -468,7 +464,7 @@ test.test("App Switcher は active Space の取得失敗時に別 Space へ移�
 end)
 
 test.test("App Switcher は所在不明の window があれば別 Space へ移動しない", function()
-  local hs, state = fakeHs.new()
+  local hs, state = fakeHs.install()
   local otherSpace = fakeHs.window(10, { spaces = { 2 } })
   local currentSpace = fakeHs.window(20, { spaces = { 1 } })
   registerRunningApp(state, "Finder", {
@@ -480,7 +476,7 @@ test.test("App Switcher は所在不明の window があれば別 Space へ移�
   end
   state.activeSpaces = { main = 1 }
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(0, otherSpace.focusCount)
   test.equal(0, currentSpace.focusCount)
@@ -489,27 +485,29 @@ test.test("App Switcher は所在不明の window があれば別 Space へ移�
 end)
 
 test.test("App Switcher は一部の Space 取得が失敗しても現在と確認できた window を使う", function()
-  local hs, state = fakeHs.new()
-  local unknownSpace = fakeHs.window(10, { spaces = {} })
+  local _, state = fakeHs.install()
+  local unknownSpace = fakeHs.window(10)
+  unknownSpace.spaces = nil
   local currentSpace = fakeHs.window(20, { spaces = { 1 } })
   registerRunningApp(state, "Finder", { windows = { unknownSpace, currentSpace } })
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(0, unknownSpace.focusCount)
   test.equal(1, currentSpace.focusCount)
+  test.contains(state.logs[1].message, "window space lookup failed for 10")
   test.equal(0, #state.alerts)
 end)
 
 test.test("App Switcher は表示中の Space または全候補の所属が空なら移動しない", function()
   for _, emptyActiveSpaces in ipairs({ true, false }) do
-    local hs, state = fakeHs.new()
+    local _, state = fakeHs.install()
     local first = fakeHs.window(10, { spaces = emptyActiveSpaces and { 2 } or {} })
     local second = fakeHs.window(20, { spaces = {} })
     registerRunningApp(state, "Finder", { windows = { first, second } })
     if emptyActiveSpaces then state.activeSpaces = {} end
 
-    loadAppSwitcher(hs).toggleOrCycle("Finder")
+    require("modules.app_switcher").toggleOrCycle("Finder")
 
     test.equal(0, first.focusCount)
     test.equal(0, second.focusCount)
@@ -519,7 +517,7 @@ test.test("App Switcher は表示中の Space または全候補の所属が空�
 end)
 
 test.test("App Switcher は所属のない補助要素が混ざっても別 Space の実ウィンドウへ移動する", function()
-  local hs, state = fakeHs.new()
+  local hs, state = fakeHs.install()
   local otherSpace = fakeHs.window(517, { spaces = { 2 } })
   local noId = fakeHs.window(0, { standard = false, spaces = {} })
   local helper = fakeHs.window(518, { standard = false, spaces = {} })
@@ -531,7 +529,7 @@ test.test("App Switcher は所属のない補助要素が混ざっても別 Spac
     return windowSpaces(win)
   end
 
-  loadAppSwitcher(hs).toggleOrCycle("cmux")
+  require("modules.app_switcher").toggleOrCycle("cmux")
 
   test.equal(1, otherSpace.focusCount)
   test.equal(0, noId.focusCount)
@@ -542,11 +540,11 @@ test.test("App Switcher は所属のない補助要素が混ざっても別 Spac
 end)
 
 test.test("App Switcher は候補が1つでも所属のない要素へフォーカスしない", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local helper = fakeHs.window(10, { standard = false, spaces = {} })
   registerRunningApp(state, "cmux", { windows = { helper } })
 
-  loadAppSwitcher(hs).toggleOrCycle("cmux")
+  require("modules.app_switcher").toggleOrCycle("cmux")
 
   test.equal(0, helper.focusCount)
   test.equal(0, #state.appleScripts)
@@ -555,7 +553,7 @@ end)
 
 test.test("App Switcher は Finder のデスクトップが最前面でも別 Space のウィンドウへ移動する", function()
   for _, focusOnDesktop in ipairs({ true, false }) do
-    local hs, state = fakeHs.new()
+    local _, state = fakeHs.install()
     local otherSpace = fakeHs.window(20, { standard = false, spaces = { 2 } })
     local desktop = fakeHs.window(0, { standard = false, role = "AXScrollArea", spaces = {} })
     local app = registerRunningApp(state, "Finder", {
@@ -564,7 +562,7 @@ test.test("App Switcher は Finder のデスクトップが最前面でも別 Sp
       focusedWindow = focusOnDesktop and desktop or otherSpace,
     })
 
-    loadAppSwitcher(hs).toggleOrCycle("Finder")
+    require("modules.app_switcher").toggleOrCycle("Finder")
 
     test.equal(false, app.hidden)
     test.equal(1, otherSpace.focusCount)
@@ -573,33 +571,43 @@ test.test("App Switcher は Finder のデスクトップが最前面でも別 Sp
 end)
 
 test.test("App Switcher は最前面でも対象ウィンドウが最小化されていれば復帰する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(10, { minimized = true })
   local app = registerRunningApp(state, "Finder", {
     frontmost = true, windows = { window }, focusedWindow = window,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(false, app.hidden)
   test.equal(false, window.minimized)
   test.equal(1, window.focusCount)
 end)
 
+test.test("App Switcher は全候補が最小化中なら直前に使った window を復帰する", function()
+  local _, state = fakeHs.install()
+  local first = fakeHs.window(10, { minimized = true })
+  local last = fakeHs.window(20, { minimized = true })
+  registerRunningApp(state, "Finder", { frontmost = true, windows = { first, last }, focusedWindow = last })
+  require("modules.app_switcher").toggleOrCycle("Finder")
+  test.equal(0, first.focusCount)
+  test.equal(1, last.focusCount)
+end)
+
 test.test("App Switcher は一覧が空でも mainWindow があれば新規表示せず既存へ移動する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(20, { spaces = { 2 } })
   local app = registerRunningApp(state, "Zed", { windows = {} })
   app.main = window
 
-  loadAppSwitcher(hs).toggleOrCycle("Zed")
+  require("modules.app_switcher").toggleOrCycle("Zed")
 
   test.equal(1, window.focusCount)
   test.equal(0, #state.appleScripts)
 end)
 
 test.test("App Switcher は Finder が最前面でもデスクトップしかなければ reopen する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local desktop = fakeHs.window(0, { standard = false, role = "AXScrollArea" })
   local app = registerRunningApp(state, "Finder", {
     frontmost = true,
@@ -607,7 +615,7 @@ test.test("App Switcher は Finder が最前面でもデスクトップしかな
     focusedWindow = desktop,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Finder")
+  require("modules.app_switcher").toggleOrCycle("Finder")
 
   test.equal(false, app.hidden)
   test.equal(0, desktop.focusCount)
@@ -616,10 +624,10 @@ test.test("App Switcher は Finder が最前面でもデスクトップしかな
 end)
 
 test.test("App Switcher は window がない app を reopen する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local app = registerRunningApp(state, "Codex", { windows = {} })
 
-  loadAppSwitcher(hs).toggleOrCycle("Codex")
+  require("modules.app_switcher").toggleOrCycle("Codex")
 
   test.equal(1, #state.appleScripts)
   test.contains(state.appleScripts[1], "to reopen")
@@ -633,27 +641,27 @@ test.test("App Switcher は window がない app を reopen する", function()
 end)
 
 test.test("App Switcher は表示名がファイル名と違うアプリも、起動中なら launch せずに隠す", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(10)
   local app = registerRunningApp(state, "ターミナル", {
     path = "/System/Applications/Utilities/Terminal.app",
     frontmost = true, windows = { window }, focusedWindow = window,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Terminal")
+  require("modules.app_switcher").toggleOrCycle("Terminal")
 
   test.equal(true, app.hidden)
   test.equal(0, #state.launchedApps)
 end)
 
 test.test("App Switcher は名前の一部が同じだけのアプリを対象にせず、launch する", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   local window = fakeHs.window(10)
   local xcode = registerRunningApp(state, "Xcode", {
     frontmost = true, windows = { window }, focusedWindow = window,
   })
 
-  loadAppSwitcher(hs).toggleOrCycle("Code")
+  require("modules.app_switcher").toggleOrCycle("Code")
 
   test.equal(false, xcode.hidden)
   test.equal(1, #state.launchedApps)
@@ -662,10 +670,10 @@ test.test("App Switcher は名前の一部が同じだけのアプリを対象�
 end)
 
 test.test("App Switcher は launch できなければアプリ名の確認を促す", function()
-  local hs, state = fakeHs.new()
+  local _, state = fakeHs.install()
   state.launchFails = true
 
-  loadAppSwitcher(hs).toggleOrCycle("Tyopra")
+  require("modules.app_switcher").toggleOrCycle("Tyopra")
 
   test.equal(1, #state.alerts)
   test.contains(state.alerts[1], "Tyopra を起動できません")

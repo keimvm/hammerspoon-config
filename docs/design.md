@@ -68,11 +68,11 @@ dock_toggle / finder_cut / fetch → ax
 
 ### 機能を足すとき
 
-- **Command**: [commands.lua](../modules/commands.lua) の `COMMANDS` に `id`、`label`、`run` を足す。`run = "<id>"` とコマンドパレットの両方で使えるようになる。
-- **Action**: [hotkeys.lua](../modules/hotkeys.lua) の `ACTIONS` に、`compile`（検証と変換）、`label`（表示名）、`handler`（実行）を持つ項目を1つ足し、`ACTION_NAMES` と `FIELDS` に名前を加える。
-- **設定の項目**: 機能のモジュールに `compile(value, at)` と `start(plan)` を用意し、[preflight.lua](../modules/preflight.lua) の `SECTIONS` に加え、`init.lua` に `start` を足す。`compile` は項目を検証し、`start` がそのまま使える形にして返す。`at:add(...)` で報告した問題は項目の場所つきで表示され、1つでもあれば何も適用されない。
-- **アプリを名前で扱う機能**: 設定の名前は `apps.key` でキーにし、起動中のアプリとは `apps.keysOf` か `apps.findRunning` で照合する。`hs.application.get` / `find` は使わない（理由は設計判断を参照）。
-- **入力の途中で AX を使う機能**: 要素は [ax.lua](../modules/ax.lua) を通して作り、失敗したら何もせず本来の操作に任せる。
+- **Command** は [commands.lua](../modules/commands.lua) の `COMMANDS` に `id`、`label`、`run` を足す。`run = "<id>"` とコマンドパレットの両方で使えるようになる。
+- **Action** は [hotkeys.lua](../modules/hotkeys.lua) の `ACTIONS` に、`compile`（検証と変換）、`label`（表示名）、`handler`（実行）を持つ項目を1つ足し、`ACTION_NAMES` に名前を加える。`FIELDS` はこの一覧を使う。
+- **設定の項目**を増やすときは、機能のモジュールに `compile(value, at)` と `start(plan)` を用意し、[preflight.lua](../modules/preflight.lua) の `SECTIONS` に加え、`init.lua` に `start` を足す。`compile` は項目を検証し、`start` がそのまま使える形にして返す。`at:add(...)` で報告した問題は項目の場所つきで表示され、1つでもあれば何も適用されない。
+- **アプリを名前で扱う機能**では、設定の名前を `apps.key` でキーにし、起動中のアプリとは `apps.keysOf` か `apps.findRunning` で照合する。`hs.application.get` / `find` は使わない（理由は設計判断を参照）。
+- **入力の途中で AX を使う機能**では、要素を [ax.lua](../modules/ax.lua) を通して作り、失敗したら何もせず本来の操作に任せる。
 
 どの場合も `tests/` にテストを足し、[設定ガイド](configuration.md)、[用語集](../CONTEXT.md)、[検証手順](verification.md) を更新します。
 

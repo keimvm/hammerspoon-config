@@ -37,12 +37,15 @@ test.test("apps は名前の一部が同じだけのアプリや、起動して�
 end)
 
 test.test("apps は同じ名前なら Dock に出るアプリを優先する", function()
-  local apps, state = load()
+  local apps, _, hs = load()
   local background, main = fakeHs.app("Zed", { kind = 0 }), fakeHs.app("Zed")
-  state.applications.background, state.applications.main = background, main
+  local running = { background, main }
+  hs.application.runningApplications = function() return running end
 
   test.equal(main, apps.findRunning("Zed"))
-  state.applications.main = nil
+  running = { main, background }
+  test.equal(main, apps.findRunning("Zed"))
+  running = { background }
   test.equal(background, apps.findRunning("Zed"))
 end)
 
@@ -78,9 +81,9 @@ test.test("apps は最前面かどうかを pid で比べ、アプリには問�
   local zed = fakeHs.app("Zed")
   function zed:isFrontmost() error("AX で最前面かを問い合わせない") end
 
-  state.frontmostApplication = zed
+  state.frontmostApplication = fakeHs.app("Zed", { pid = zed:pid() })
   test.equal(true, apps.isFrontmost(zed))
-  state.frontmostApplication = fakeHs.app("Finder")
+  state.frontmostApplication = fakeHs.app("Zed")
   test.equal(false, apps.isFrontmost(zed))
   state.frontmostApplication = nil
   test.equal(false, apps.isFrontmost(zed))

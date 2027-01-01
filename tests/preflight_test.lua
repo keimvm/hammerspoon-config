@@ -11,30 +11,11 @@ local function problemsFor(config)
   return problems
 end
 
-local function hasProblem(problems, fragment)
-  for _, problem in ipairs(problems) do
-    if problem:find(fragment, 1, true) then return true end
-  end
-  return false
-end
-
 local function expectProblem(problems, fragment)
-  test.truthy(hasProblem(problems, fragment), string.format(
-    "%q を含む問題がありません:\n%s", fragment, table.concat(problems, "\n")
-  ))
-end
-
-local function writeTempFile(content)
-  local path = string.format(
-    "%s/hammerspoon-preflight-%d-%d.lua",
-    os.getenv("TMPDIR") or "/tmp",
-    os.time(),
-    math.random(1000000)
-  )
-  local file = assert(io.open(path, "w"))
-  file:write(content)
-  file:close()
-  return path
+  for _, problem in ipairs(problems) do
+    if problem:find(fragment, 1, true) then return end
+  end
+  error(string.format("%q を含む問題がありません:\n%s", fragment, table.concat(problems, "\n")), 2)
 end
 
 test.test("Config Preflight は同梱の config.lua を受け付ける", function()
@@ -69,9 +50,10 @@ test.test("Config Preflight は複数の問題を1回でまとめて報告する
 end)
 
 test.test("Config Preflight は remap の変換先と以前のリスト形式を拒否する", function()
-  local problems = problemsFor({ remap = { caps_lock = "left_ctrl", escape = 1 } })
+  local problems = problemsFor({ remap = { caps_lock = "left_ctrl", escape = 1, tab = false } })
   expectProblem(problems, "remap.caps_lock: 変換先のキーが不明です: left_ctrl（もしかして left_control）")
   expectProblem(problems, "remap.escape: 変換先のキーが不明です: 1")
+  expectProblem(problems, "remap.tab: 変換先のキーが不明です: false")
 
   problems = problemsFor({ remap = { { from = "caps_lock", to = "left_control" } } })
   expectProblem(problems, "remap: 物理キー = \"変換後のキー\" の形で書いてください")
@@ -252,13 +234,13 @@ end)
 test.test("Config Preflight は config.lua の構文エラーと実行時エラーを報告する", function()
   local preflight = loadPreflight()
 
-  local syntaxPath = writeTempFile("return {")
+  local syntaxPath = test.tempFile("return {")
   local config, problems = preflight.load(syntaxPath)
   os.remove(syntaxPath)
   test.equal(nil, config)
   expectProblem(problems, "config.lua を読み込めません")
 
-  local runtimePath = writeTempFile("error('boom')")
+  local runtimePath = test.tempFile("error('boom')")
   config, problems = preflight.load(runtimePath)
   os.remove(runtimePath)
   test.equal(nil, config)

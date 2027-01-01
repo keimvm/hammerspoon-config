@@ -11,7 +11,6 @@ function M.window(id, options)
   }
 
   function window:id() return id end
-  function window:isStandard() return self.standard end
   function window:title() return options.title or ("Window " .. id) end
   function window:role() return options.role or "AXWindow" end
   function window:subrole()
@@ -105,7 +104,7 @@ local KEYCODES = {
 }
 
 -- Hammerspoon の API のうち、この設定が使う部分だけを記録つきで再現する。
-function M.new()
+local function new()
   local state = {
     alertDetails = {},
     alerts = {},
@@ -125,7 +124,6 @@ function M.new()
     logs = {},
     menubars = {},
     now = 1000,
-    operations = {},
     pasteboardChangeCount = 0,
     pathwatchers = {},
     playedSounds = {},
@@ -183,15 +181,13 @@ function M.new()
   end
 
   -- state.rejectedKeys のキーは作成時にエラーになり、state.unavailableKeys のキーは有効にできない。
-  local function createHotkey(operation, mods, key, pressedFn, releasedFn, repeatFn)
+  function hs.hotkey.new(mods, key, pressedFn, _, repeatFn)
     if state.rejectedKeys[key] then error("key is reserved: " .. key) end
-    table.insert(state.operations, operation)
     local hotkey = {
       enabled = false,
       mods = mods,
       key = key,
       pressedFn = pressedFn,
-      releasedFn = releasedFn,
       repeatFn = repeatFn,
     }
     -- 実物と同じく、他が使っている組み合わせを有効にできなければ nil を返す。
@@ -209,11 +205,15 @@ function M.new()
   end
 
   function hs.hotkey.bind(...)
-    return createHotkey("hotkey.bind", ...):enable()
+    return hs.hotkey.new(...):enable()
   end
 
-  function hs.hotkey.new(...)
-    return createHotkey("hotkey.new", ...)
+  function state.hotkeyFor(key, mods, activeOnly)
+    local expected = table.concat(mods or {}, "+")
+    for _, hotkey in ipairs(state.hotkeys) do
+      if hotkey.key == key and (not activeOnly or hotkey.enabled)
+          and table.concat(hotkey.mods, "+") == expected then return hotkey end
+    end
   end
 
   -- state.frontmostApplication がなければ、登録済みで frontmost の app を返す。
@@ -225,14 +225,9 @@ function M.new()
   end
 
   function hs.application.watcher.new(callback)
-    table.insert(state.operations, "application.watcher.new")
     local watcher = { callback = callback, started = false }
     function watcher:start()
       self.started = true
-      return self
-    end
-    function watcher:stop()
-      self.started = false
       return self
     end
     table.insert(state.applicationWatchers, watcher)
@@ -284,7 +279,6 @@ function M.new()
 
   -- state.dockItems の { x, y, w, h, role, subrole, url } を Dock の要素として返す。
   function hs.axuielement.applicationElement(app)
-    table.insert(state.operations, "axuielement.applicationElement")
     local isDock = app:name() == "Dock"
     local element = axElement(isDock and "dock" or "app", function(name)
       if name == "AXFocusedWindow" and app.focused then
@@ -333,7 +327,8 @@ function M.new()
   end
 
   -- state.windowList の { kCGWindowOwnerPID, kCGWindowLayer, kCGWindowAlpha } を画面上の window として返す。
-  function hs.window.list()
+  function hs.window.list(all)
+    state.windowListAll = all
     return state.windowList
   end
 
@@ -429,8 +424,8 @@ function M.new()
     return false
   end
 
-  function hs.timer.doAfter(delay, callback)
-    local timer = { delay = delay, callback = callback, running = true }
+  local function addTimer(timer)
+    timer.running = true
     function timer:stop()
       self.running = false
       return self
@@ -439,15 +434,8 @@ function M.new()
     return timer
   end
 
-  function hs.timer.doEvery(interval, callback)
-    local timer = { interval = interval, callback = callback, running = true }
-    function timer:stop()
-      self.running = false
-      return self
-    end
-    table.insert(state.timers, timer)
-    return timer
-  end
+  function hs.timer.doAfter(delay, callback) return addTimer({ delay = delay, callback = callback }) end
+  function hs.timer.doEvery(interval, callback) return addTimer({ interval = interval, callback = callback }) end
 
   hs.timer.delayed = {}
   function hs.timer.delayed.new(delay, callback)
@@ -457,12 +445,9 @@ function M.new()
       self.starts = self.starts + 1
       return self
     end
-    function timer:stop()
-      self.running = false
-      return self
-    end
     -- 待ち時間が過ぎたことにして実行する。
     function timer:fire()
+      assert(self.running, "開始していないタイマーは発火できません")
       self.running = false
       self.callback()
     end
@@ -474,8 +459,8 @@ function M.new()
     return state.now
   end
 
-  function hs.menubar.new(inMenuBar)
-    local item = { inMenuBar = inMenuBar ~= false, deleted = false }
+  function hs.menubar.new()
+    local item = { deleted = false }
     function item:setTitle(title)
       self.title = title
       return self
@@ -486,7 +471,6 @@ function M.new()
     end
     function item:delete()
       self.deleted = true
-      self.inMenuBar = false
     end
     table.insert(state.menubars, item)
     return item
@@ -498,7 +482,6 @@ function M.new()
 
     local sound = { name = name, playCount = 0 }
     function sound:volume(level)
-      if level == nil then return self.volumeValue end
       self.volumeValue = level
       return self
     end
@@ -520,10 +503,12 @@ function M.new()
   end
 
   function hs.eventtap.new(watchedTypes, callback)
-    table.insert(state.operations, "eventtap.new")
     local tap = { watchedTypes = watchedTypes, callback = callback, started = false }
     -- マウスの座標かキー名を渡し、イベントを止めたかどうかを返す。
     function tap:send(eventType, pointOrKey, flags)
+      local watched = false
+      for _, kind in ipairs(watchedTypes) do watched = watched or kind == eventType end
+      assert(self.started and watched, "監視していないイベントです " .. tostring(eventType))
       local event = {}
       function event:getType() return eventType end
       function event:location() return pointOrKey end
@@ -574,7 +559,6 @@ function M.new()
   end
 
   function hs.task.new(path, callback, args)
-    table.insert(state.operations, "task.new")
     local task = { path = path, callback = callback, args = args, started = false }
     function task:start()
       self.started = true
@@ -620,7 +604,7 @@ end
 
 -- fake hs を _G.hs に置き、読み込み済みの modules を捨てて新しい状態から始める。
 function M.install()
-  local hs, state = M.new()
+  local hs, state = new()
   _G.hs = hs
   for name in pairs(package.loaded) do
     if name:match("^modules%.") then package.loaded[name] = nil end

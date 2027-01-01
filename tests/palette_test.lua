@@ -3,19 +3,14 @@ local fakeHs = require("tests.support.fake_hs")
 
 local function boot()
   local hs, state = fakeHs.install()
-  local ok, err = pcall(assert(loadfile("init.lua")))
-  test.equal(true, ok, err)
+  dofile("init.lua")
   return hs, state
 end
 
 local function openPalette(state)
-  for _, hotkey in ipairs(state.hotkeys) do
-    if hotkey.key == ";" then
-      hotkey.pressedFn()
-      return state.choosers[#state.choosers]
-    end
-  end
-  error("パレットの Hotkey がありません")
+  local hotkey = assert(state.hotkeyFor(";", { "ctrl" }, true), "パレットの Hotkey が有効になっていません")
+  hotkey.pressedFn()
+  return state.choosers[#state.choosers]
 end
 
 local function rowIndex(chooser, text)
@@ -29,12 +24,12 @@ local function rowFor(chooser, text)
   return index and chooser.currentChoices[index]
 end
 
--- 選んだ行の動作は、chooser が閉じて少し後に実行される。
-local function select(state, chooser, text)
+-- 行を選び、chooser が閉じた後にタイマーが実行する関数を返す。
+local function selectRow(state, chooser, text)
   chooser:select(assert(rowIndex(chooser, text), text .. " の行がありません"))
   local timer = state.timers[#state.timers]
   test.equal(0.05, timer.delay)
-  timer.callback()
+  return timer.callback
 end
 
 test.test("コマンドパレットは設定の Hotkey を記号つきで一覧する", function()
@@ -73,16 +68,21 @@ test.test("コマンドパレットは選んだ行を閉じた後に実行する
   local _, state = boot()
   local chooser = openPalette(state)
 
-  select(state, chooser, "Typora に切り替え")
-  test.equal(false, chooser.visible)
+  local launch = selectRow(state, chooser, "Typora に切り替え")
+  test.equal(0, #state.launchedApps)
+  launch()
   test.equal("Typora", state.launchedApps[1])
 
   chooser = openPalette(state)
-  select(state, chooser, "Hammerspoon Console を開く")
+  local openConsole = selectRow(state, chooser, "Hammerspoon Console を開く")
+  test.equal(0, state.consoleOpened)
+  openConsole()
   test.equal(1, state.consoleOpened)
 
   chooser = openPalette(state)
+  local timerCount = #state.timers
   chooser:select(nil)
+  test.equal(timerCount, #state.timers, "Esc で閉じても動作を予約しない")
   test.equal(1, state.consoleOpened, "Esc で閉じても何も実行しない")
 end)
 
@@ -98,7 +98,8 @@ test.test("コマンドパレットは実行中のタイマーを残り時間と
 
   local chooser = openPalette(state)
   test.equal("残り 9:30", rowFor(chooser, "タイマーを停止").subText)
-  select(state, chooser, "タイマーを停止")
+  local stop = selectRow(state, chooser, "タイマーを停止")
+  stop()
 
   test.equal(nil, timer.remainingText())
   chooser = openPalette(state)

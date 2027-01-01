@@ -76,13 +76,12 @@ test.test("Hotkey は only の間だけ有効になり、except の間は無効�
   state.activate(fakeHs.app("Google Chrome"))
   test.equal(true, blocker.enabled)
   test.equal(true, delete.enabled)
+  blocker.pressedFn()
+  test.equal(0, #state.keyStrokes)
 
   state.activate(fakeHs.app("cmux"))
   test.equal(false, blocker.enabled)
   test.equal(false, delete.enabled)
-
-  blocker.pressedFn()
-  test.equal(0, #state.keyStrokes)
 end)
 
 test.test("Hotkey は範囲を分けた同じ組み合わせを最前面アプリに応じて切り替える", function()
@@ -91,13 +90,22 @@ test.test("Hotkey は範囲を分けた同じ組み合わせを最前面アプ�
     { "ctrl+r", send = "cmd+r", only = "Google Chrome" },
   })
   local zed, reload = state.hotkeys[1], state.hotkeys[2]
+  local function checkOrder(nextKey, previousKey)
+    local enable = nextKey.enable
+    function nextKey:enable()
+      test.equal(false, previousKey.enabled, "切り替え前のキーを先に無効にする")
+      return enable(self)
+    end
+  end
+  checkOrder(zed, reload)
+  checkOrder(reload, zed)
 
   state.activate(fakeHs.app("Google Chrome"))
   test.equal(false, zed.enabled)
-  test.equal(true, reload.enabled)
+  test.equal(reload, state.hotkeyFor("r", { "ctrl" }, true))
 
   state.activate(fakeHs.app("Finder"))
-  test.equal(true, zed.enabled)
+  test.equal(zed, state.hotkeyFor("r", { "ctrl" }, true))
   test.equal(false, reload.enabled)
 end)
 
