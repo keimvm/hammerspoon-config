@@ -57,6 +57,48 @@ local function selectionHash(field, range)
   if type(text) == "string" and text ~= "" then return hs.hash.SHA256(text) end
 end
 
+local function belongsTo(part, body, window)
+  return part:attributeValue("AXEditableAncestor") == body
+      and part:attributeValue("AXHighestEditableAncestor") == body
+      and part:attributeValue("AXRole") == "AXTextArea" and body:attributeValue("AXRole") == "AXTextArea"
+      and part:attributeValue("AXWindow") == window and body:attributeValue("AXWindow") == window
+      and not secure(part) and not secure(body)
+end
+
+-- マーカーから最も近い入力欄まで。子要素や本文の検索はしない。
+local function paragraphAt(body, marker)
+  if not marker then return end
+  local node = ax.bounded(body:parameterizedAttributeValue("AXUIElementForTextMarker", marker))
+  for _ = 1, 6 do
+    if not node or node == body then return node end
+    local role = node:attributeValue("AXRole")
+    if not role then return end
+    if TEXT[role] then return node end
+    node = ax.child(node, "AXParent")
+  end
+end
+
+-- nil は欄自体を使える場合。false は対応が不明なため本文の読み取りにも戻せない場合。
+local function paragraphPosition(field, window, range)
+  local role = field:attributeValue("AXRole")
+  if not role then return false end
+  if role ~= "AXTextArea" then return end
+  local marker, err = field:attributeValue("AXSelectedTextMarkerRange")
+  if err == "Messaging failed" then return false end
+  if not marker or type(marker.startMarker) ~= "function" then return end
+  local part = paragraphAt(field, marker:startMarker())
+  if not part then return false end
+  if part == field then
+    -- 段落自体にフォーカスがある場合も、選択を段落内で照合できる。
+    if not field:attributeValue("AXEditableAncestor") then return end
+  elseif not belongsTo(part, field, window)
+      or part:attributeValue("AXSelectedTextMarkerRange") ~= marker then return false end
+  local r, n = selection(part), part:attributeValue("AXNumberOfCharacters")
+  if not r or not n or r.length ~= range.length or r.location > range.location
+      or r.location + r.length > n then return false end
+  return { field = part, original = r, initialLength = n }
+end
+
 local function destination()
   local app = hs.application.frontmostApplication()
   if not app or hs.eventtap.isSecureInputEnabled() then return end
@@ -67,14 +109,23 @@ local function destination()
   if err == "Messaging failed" then range = selection(field) end
   local target = window:asHSWindow()
   if not (target and range and canMark(field) and apps.isFrontmost(app)) then return end
-  return {
+  -- 本文の読み取り位置がずれていると別の 📍 が読めることもある。
+  -- キー操作は元の欄で行い、読み取りは識別できた段落に最初から固定する。
+  local paragraph = paragraphPosition(field, window, range)
+  if paragraph == false then
+    paragraph = paragraphPosition(field, window, range)
+    if not paragraph then return end
+  end
+  local t = {
     app = app, target = target, window = window, field = field, original = range,
-    pin = { location = range.location, length = PIN_LENGTH },
-    originalHash = selectionHash(field, range),
+    paragraph = paragraph,
     document = window:attributeValue("AXDocument"),
     initialLength = field:attributeValue("AXNumberOfCharacters"),
     inputSource = hs.keycodes.currentSourceID(),
   }
+  local view = paragraph or t
+  t.originalHash = selectionHash(view.field, view.original)
+  return t
 end
 
 local function available(t)
@@ -87,13 +138,8 @@ local function sameEditor(t, field)
   if field == t.field then return true end
   if not t.placed or secure(t.field) then return false end
   local part, body = field, t.field
-  if field:attributeValue("AXEditableAncestor") ~= t.field then
-    if t.field:attributeValue("AXEditableAncestor") ~= field then return false end
-    part, body = t.field, field
-  end
-  if part:attributeValue("AXHighestEditableAncestor") ~= body
-      or part:attributeValue("AXRole") ~= "AXTextArea" or body:attributeValue("AXRole") ~= "AXTextArea"
-      or part:attributeValue("AXWindow") ~= t.window or body:attributeValue("AXWindow") ~= t.window then return false end
+  if field:attributeValue("AXEditableAncestor") ~= t.field then part, body = t.field, field end
+  if not belongsTo(part, body, t.window) then return false end
   local marker = part:attributeValue("AXSelectedTextMarkerRange")
   if not marker or marker ~= body:attributeValue("AXSelectedTextMarkerRange") then return false end
   local r, whole = selection(part), selection(body)
@@ -137,13 +183,18 @@ local function sameRange(a, b)
   return a and a.location == b.location and a.length == b.length
 end
 
+local function extendedLeft(t, range)
+  return t.selecting == "shrink" and range and range.location < t.desired.location
+      and range.location + range.length == t.desired.location + t.desired.length
+end
+
 local function finish(t, message)
   if active ~= t then return end
   active = nil
   -- 自動選択の反映前も含め、割り込んだ入力で元のテキストを上書きしないようにする。
   if t.desired and not hs.eventtap.isSecureInputEnabled() then
     local range = targetRange(t)
-    if sameRange(range, t.previous) or (range and range.location == t.desired.location) then
+    if sameRange(range, t.previous) or (range and range.location == t.desired.location) or extendedLeft(t, range) then
       local caret = { location = t.previous.location + t.previous.length, length = 0 }
       if not t.field:setAttributeValue("AXSelectedTextRange", caret) then
         message = "選択を解除できませんでした"
@@ -186,8 +237,23 @@ local function watchInput(t)
     end):start()
 end
 
-local function pinText(t)
-  return t.field:parameterizedAttributeValue("AXStringForRange", t.pin)
+local function pinText(t, offset)
+  local view = t.paragraph or t
+  local range = { location = view.original.location + (offset or 0), length = PIN_LENGTH }
+  return view.field:parameterizedAttributeValue("AXStringForRange", range)
+end
+
+local function hadPin(t)
+  local view = t.paragraph or t
+  local before = pinText(t)
+  if type(before) == "string" then return before == PIN end
+  if view.initialLength and view.initialLength < view.original.location + PIN_LENGTH then return false end
+end
+
+local function validParagraph(t)
+  if not t.paragraph then return true end
+  local part = t.paragraph.field
+  return part == t.field or (part:isValid() and belongsTo(part, t.field, t.window))
 end
 
 local function confirmPin(t)
@@ -198,7 +264,7 @@ local function confirmPin(t)
   if not valid or secure(t.field) then return finish(t, NOT_INSERTED) end
   local length = t.field:attributeValue("AXNumberOfCharacters")
   if t.initialLength and not length then return end
-  if pinText(t) ~= PIN then return end
+  if not validParagraph(t) or pinText(t) ~= PIN then return end
 
   -- Electron では段落区切りや入力前の案内文が総文字数にだけ入る。
   -- 同じ位置にピンが新しく現れれば、総文字数の増減やフォーカス移動で失敗にしない。
@@ -207,16 +273,15 @@ local function confirmPin(t)
     -- 入力前が不明な場合と、元の選択も置換しうる場合は従来どおり増加分も照合する。
     local range = selection(t.field)
     if not range or range.length ~= 0 then return end
-    local typed = range.location - (t.pin.location + PIN_LENGTH)
+    local typed = range.location - (t.original.location + PIN_LENGTH)
     if typed < 0 then return end
     markedLength = length and length - typed
     if t.hadPin == nil and not t.initialLength then return end
     if t.initialLength and (markedLength <= t.initialLength or markedLength > t.initialLength + PIN_LENGTH) then return end
     if t.hadPin then
       -- 既存のピンを今回のものと取り違えない。追記の後ろに元のピンが残るはず。
-      local shifted = { location = range.location, length = PIN_LENGTH }
       if not t.initialLength or markedLength ~= t.initialLength + PIN_LENGTH
-          or t.field:parameterizedAttributeValue("AXStringForRange", shifted) ~= PIN then return end
+          or pinText(t, PIN_LENGTH + typed) ~= PIN then return end
     end
   end
   t.markedLength, t.placed = markedLength, true
@@ -227,7 +292,7 @@ end
 local function insertPin(t)
   local range = targetRange(t)
   if range == false or not apps.isFrontmost(t.app) then return finish(t, NOT_INSERTED) end
-  if not range or range.location ~= t.pin.location or range.length ~= 0 then return end
+  if not range or range.location ~= t.original.location or range.length ~= 0 then return end
   if t.initialLength then
     local length = t.field:attributeValue("AXNumberOfCharacters")
     if not length then return end
@@ -236,12 +301,8 @@ local function insertPin(t)
   if hs.eventtap.isSecureInputEnabled() or not apps.isFrontmost(t.app) then return finish(t, NOT_INSERTED) end
 
   -- 本文は保存しない。末尾など、残りが2単位未満なら範囲を読み取れなくてもピンはない。
-  local before = pinText(t)
-  if type(before) == "string" then
-    t.hadPin = before == PIN
-  elseif t.initialLength and t.initialLength < t.pin.location + PIN_LENGTH then
-    t.hadPin = false
-  end
+  if not validParagraph(t) then return end
+  t.hadPin = hadPin(t)
   if hs.eventtap.isSecureInputEnabled() or not apps.isFrontmost(t.app) then return finish(t, NOT_INSERTED) end
 
   -- Electron では AXSelectedText への書き込みが成功を返しても本文が変わらない。
@@ -270,8 +331,8 @@ end
 local function selectionAfterDelete(t, previous, useOriginal)
   if useOriginal then return t.original end
   local pos = previous.location + previous.length
-  if pos > t.pin.location then pos = math.max(t.pin.location, pos - PIN_LENGTH) end
-  if pos ~= t.pin.location then return { location = pos, length = 0 } end
+  if pos > t.original.location then pos = math.max(t.original.location, pos - PIN_LENGTH) end
+  if pos ~= t.original.location then return { location = pos, length = 0 } end
 end
 
 -- 予約位置のピンだけを使う。手前への追記で別のピンがそこに移動し、元のピンも
@@ -279,13 +340,25 @@ end
 local function ambiguousPin(t, current)
   if not t.markedLength then return false end
   local added = current - t.markedLength
-  if added < PIN_LENGTH or added > t.pin.location then return false end
-  local shifted = { location = t.pin.location + added, length = PIN_LENGTH }
-  return t.field:parameterizedAttributeValue("AXStringForRange", shifted) == PIN
+  if added < PIN_LENGTH or added > t.original.location then return false end
+  return pinText(t, added) == PIN
 end
 
 local function selectByAX(t, range)
   if not t.field:setAttributeValue("AXSelectedTextRange", range) then finish(t, LOST) end
+end
+
+-- 本文で選択した範囲が、予約した段落の同じピンから始まることも確かめる。
+-- リストの記号は選択文字列に含まれる場合があるので、マーカーでは長さを照合する。
+local function paragraphSelected(t, length)
+  local part = t.paragraph.field
+  local r = selection(part)
+  if not r or r.location ~= t.paragraph.original.location or r.length ~= length then return false end
+  local marker = t.field:attributeValue("AXSelectedTextMarkerRange")
+  return marker and marker == part:attributeValue("AXSelectedTextMarkerRange")
+      and paragraphAt(t.field, marker:startMarker()) == part
+      and paragraphAt(t.field, marker:endMarker()) == part
+      and t.field:parameterizedAttributeValue("AXLengthForTextMarkerRange", marker) == length
 end
 
 -- Electron は段落末と次の段落の先頭に同じ AX 位置を返す。
@@ -293,7 +366,12 @@ end
 local function selectText(t, range, length)
   if not t.desired then
     t.previous = range
-    t.desired = { location = t.pin.location, length = length }
+    t.desired = { location = t.original.location, length = length }
+    if t.paragraph and (t.restore or length > PIN_LENGTH) then
+      -- 逆向きの選択では Shift＋← が先頭側に伸びる。段落内で両端を照合できれば直接選ぶ。
+      t.selecting = "paragraph"
+      return selectByAX(t, t.desired)
+    end
     if t.restore then
       -- 削除後のカーソルからまず1文字。結合文字や絵文字もアプリに数えさせる。
       t.selecting = "first"
@@ -302,14 +380,16 @@ local function selectText(t, range, length)
     end
     if length == PIN_LENGTH then
       t.selecting = "caret"
-      return selectByAX(t, { location = t.pin.location, length = 0 })
+      return selectByAX(t, { location = t.original.location, length = 0 })
     end
     t.selecting = "range"
     return selectByAX(t, t.desired)
   end
 
+  if extendedLeft(t, range) then return finish(t, LOST) end
   if range.location ~= t.desired.location then return end
   local n = range.length
+  if t.selecting == "paragraph" then return n == length and paragraphSelected(t, length) end
   if t.selecting == "caret" then
     if n ~= 0 then return end
   elseif t.selecting == "range" then
@@ -336,7 +416,7 @@ local function selectText(t, range, length)
     return selectByAX(t, t.desired)
   else
     if n == t.fromLength then return end
-    if n == length then return true end
+    if n == length then return not t.paragraph or paragraphSelected(t, length) end
     if t.selecting == "last" or n > length or n < t.fromLength then return finish(t, LOST) end
   end
   -- 戻した2文字分まで。ピンだけのときは1回に限る。
@@ -347,9 +427,11 @@ end
 local function restoreSelection(t)
   local range = targetRange(t)
   if range == false then return finish(t) end
-  if not range or range.location ~= t.original.location or (not t.desired and range.length ~= 0) then return end
+  if not range or (not t.desired and (range.location ~= t.original.location or range.length ~= 0)) then return end
   if t.restore.length > 0 then
-    if selectionHash(t.field, t.restore) ~= t.originalHash then return finish(t) end
+    local view = t.paragraph or t
+    if not validParagraph(t) then return end
+    if selectionHash(view.field, view.original) ~= t.originalHash then return finish(t) end
     if not apps.isFrontmost(t.app) or hs.eventtap.isSecureInputEnabled() then return finish(t) end
     if not selectText(t, range, t.restore.length) then return end
     t.desired = nil
@@ -357,6 +439,11 @@ local function restoreSelection(t)
     return finish(t, "元の選択範囲に戻せませんでした")
   end
   finish(t)
+end
+
+local function readyToEdit(t)
+  return apps.isFrontmost(t.app) and not hs.eventtap.isSecureInputEnabled()
+      and (not t.copied or hs.pasteboard.changeCount() == t.copied)
 end
 
 -- 置換はピンと変更されていない選択範囲、取り消しはピンだけ。
@@ -370,6 +457,8 @@ local function replacePin(t)
   if not range then return finish(t, LOST) end
   local current = t.field:attributeValue("AXNumberOfCharacters")
   if not current and (t.markedLength or t.returnLength) then return end
+  local view = t.paragraph or t
+  if not validParagraph(t) then return end
   local text = pinText(t)
   if text == nil then return end
   -- 追記は許す。本文が短くなると、隣にあった別のピンが同じ位置に来ることがある。
@@ -380,16 +469,16 @@ local function replacePin(t)
   -- 追記が元の選択範囲に入り込んでいる可能性があれば、ピンだけを対象にする。
   local useOriginal = false
   if t.originalHash and t.markedLength and current == t.markedLength then
-    local afterPin = { location = t.pin.location + PIN_LENGTH, length = t.original.length }
-    local hash = selectionHash(t.field, afterPin)
+    local afterPin = { location = view.original.location + PIN_LENGTH, length = t.original.length }
+    local hash = selectionHash(view.field, afterPin)
     if not hash then return end
     useOriginal = hash == t.originalHash
   end
   local length = PIN_LENGTH + (t.copied and useOriginal and t.original.length or 0)
   if t.desired and t.desired.length ~= length then return finish(t, LOST) end
-  if not apps.isFrontmost(t.app) or hs.eventtap.isSecureInputEnabled()
-      or (t.copied and hs.pasteboard.changeCount() ~= t.copied) then return finish(t, LOST) end
+  if not readyToEdit(t) then return finish(t, LOST) end
   if not selectText(t, range, length) then return end
+  if t.paragraph and not readyToEdit(t) then return finish(t, LOST) end
   t.desired = nil
   if t.copied then
     hs.eventtap.keyStroke({ "cmd" }, "v", 0, t.app)
@@ -517,7 +606,7 @@ function M.toggleReservation(trigger)
   end):start()
 
   -- 元の選択内容を予約だけで消さず、その先頭にピンを入れる。
-  if t.original.length > 0 and not t.field:setAttributeValue("AXSelectedTextRange", { location = t.pin.location, length = 0 }) then
+  if t.original.length > 0 and not t.field:setAttributeValue("AXSelectedTextRange", { location = t.original.location, length = 0 }) then
     return finish(t, NOT_INSERTED)
   end
   waitFor(t, insertPin, NOT_INSERTED)

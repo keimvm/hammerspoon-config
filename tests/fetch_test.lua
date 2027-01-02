@@ -351,6 +351,354 @@ local function nestedArea(target, start)
   return child
 end
 
+-- 書式のある本文では、選択・キー入力の位置と AXStringForRange の位置だけがずれる。
+-- 実際にキーを受けるのは段落。本文の選択位置は段落より3単位先を指す。
+local function formatted(state, target, selected)
+  local body = target.ax.AXFocusedUIElement
+  local part = nestedArea(target, 3)
+  state.editor = part
+  body.start, body.offset = 3, -1
+  part.text, part.AXNumberOfCharacters = "前後尾", 3
+  part.AXSelectedTextRange = { location = 1, length = selected or 0 }
+  local marker = body.AXSelectedTextMarkerRange
+  local leaf = element({ AXRole = "AXStaticText", AXParent = part })
+  function marker:startMarker() return leaf end
+  function marker:endMarker() return self.last or leaf end
+  local attr, param = body.attributeValue, body.parameterizedAttributeValue
+  function body:attributeValue(name)
+    if name == "AXNumberOfCharacters" then return part.AXNumberOfCharacters + self.start + 1 end
+    if name == "AXSelectedTextRange" then
+      local r = part.AXSelectedTextRange
+      return { location = r.location + self.start, length = r.length }
+    end
+    return attr(self, name)
+  end
+  function body:parameterizedAttributeValue(name, arg)
+    if name == "AXUIElementForTextMarker" then return arg end
+    if name == "AXLengthForTextMarkerRange" then return self.markerLength or part.AXSelectedTextRange.length end
+    if name == "AXStringForRange" then
+      local pos = arg.location - self.start + self.offset
+      local first, after = byteIndex(part.text, pos), byteIndex(part.text, pos + arg.length)
+      if first and after then return part.text:sub(first, after - 1) end
+      return nil
+    end
+    return param(self, name, arg)
+  end
+  function body:setAttributeValue(name, r)
+    return part:setAttributeValue(name, { location = r.location - self.start, length = r.length })
+  end
+  return part, body, leaf
+end
+
+test.test("本文の読み取り位置がずれても、同じ段落で予約・追記・持ち帰り・取り消しができる", function()
+  for _, cancel in ipairs({ false, true }) do
+    for _, selected in ipairs({ 0, 2 }) do
+      local state, target, source = boot()
+      local part = formatted(state, target, selected)
+      state.reserve()
+      state.tick(2)
+      test.equal(true, state.key.enabled)
+      test.equal("前📍後尾", part.text)
+      if selected == 0 then replace(part, "追記") end
+      state.activate(source)
+      if cancel then state.toggle() else state.copy() end
+      state.activate(target)
+      state.drain()
+      state.finished()
+      if selected == 0 then
+        test.equal(cancel and "前追記後尾" or "前中追記後尾", part.text)
+      else
+        test.equal(cancel and "前後尾" or "前中", part.text)
+        test.equal(cancel and 2 or 0, part.AXSelectedTextRange.length)
+      end
+      test.equal(0, #state.alerts)
+    end
+  end
+end)
+
+test.test("段落の対応や選択範囲を失ったら、本文の別のピンに切り替えずに中止する", function()
+  for _, change in ipairs({
+    function(p) p.invalid = true end,
+    function(p) p.AXSubrole = "AXSecureTextField" end,
+    function(p) p.AXEditableAncestor = nil end,
+    function(p) p.AXWindow = element({}) end,
+    function(p) p.AXSelectedTextMarkerRange = {} end,
+    function(_, b) b.markerLength = 1 end,
+    function(_, _, leaf) leaf.AXParent = nil end,
+    function(p) p.text = "前🍏後尾" end,
+  }) do
+    local state, target = boot()
+    local part, body, leaf = formatted(state, target)
+    state.depart()
+    state.copy()
+    state.activate(target)
+    state.tick()
+    state.tick()
+    expectKeys(state, "cmd+c shift+right")
+    body.offset = 0
+    change(part, body, leaf)
+    state.drain()
+    state.tick(2)
+    state.finished()
+    expectKeys(state, "cmd+c shift+right")
+  end
+end)
+
+test.test("本文のずれた読み取りが古いピンに当たっても、書き換えた文字を上書きしない", function()
+  for _, example in ipairs({
+    { 2, "前📍尾", 1 }, { 3, "前x📍尾", 1 }, { -2, "前📍後尾", 3 }, { -3, "前📍x後", 4 },
+  }) do
+    local state, target = boot()
+    local part, body = formatted(state, target)
+    body.offset, part.text, part.AXSelectedTextRange.location = table.unpack(example)
+    part.AXNumberOfCharacters = utf8.len(part.text) + 1
+    state.depart()
+    state.tick(2)
+    test.equal(true, state.key.enabled)
+    part.AXSelectedTextRange = { location = example[3], length = 2 }
+    replace(part, "🍏")
+    local edited = part.text
+    state.copy()
+    state.activate(target)
+    state.drain()
+    state.tick(2)
+    state.finished()
+    expectKeys(state, "cmd+c")
+    test.equal(edited, part.text)
+  end
+end)
+
+test.test("段落に元からあるピンを入力失敗時に流用しない", function()
+  local state, target = boot()
+  local part = formatted(state, target)
+  part.text = "前📍"
+  state.deferPin = true
+  state.toggle()
+  part.AXSelectedTextRange.location = 3
+  state.drain()
+  state.tick(2)
+  state.finished()
+  test.contains(state.alerts[1], "予約できませんでした")
+  test.equal("前📍", part.text)
+end)
+
+test.test("段落の範囲を直接確認できるときは、逆向きに伸びうる Shift＋左を送らない", function()
+  local state, target = boot()
+  local part = formatted(state, target, 2)
+  state.depart()
+  state.copy()
+  state.activate(target)
+  state.drain()
+  expectKeys(state, "cmd+c cmd+v")
+  test.equal("前中", part.text)
+  state.finished()
+end)
+
+test.test("予約時に段落の対応が不明なら古いピンのある本文に切り替えず入力前に中止する", function()
+  for _, change in ipairs({
+    function(p) p.AXWindow = element({}) end,
+    function(p) p.AXEditableAncestor = nil end,
+    function(p) p.AXHighestEditableAncestor = nil end,
+    function(p) p.AXSelectedTextMarkerRange = {} end,
+    function(p) p.AXSubrole = "AXSecureTextField" end,
+    function(p) p.reported = { location = 0, length = 1 } end,
+    function(p) p.reported = { location = 5, length = 0 }; p.AXNumberOfCharacters = 6 end,
+    function(p) p.AXNumberOfCharacters = 0 end,
+  }) do
+    local state, target = boot()
+    local part, body = formatted(state, target)
+    part.text, part.AXNumberOfCharacters, body.offset = "前📍尾", 4, 2
+    local attr = part.attributeValue
+    function part:attributeValue(name)
+      if name == "AXSelectedTextRange" and self.reported then return self.reported end
+      return attr(self, name)
+    end
+    change(part)
+    function part:parameterizedAttributeValue() error("別の欄を読んだ") end
+    state.reserve()
+    test.equal(0, #state.pinEvents)
+    test.equal(false, state.key.enabled)
+    test.contains(state.alerts[1], "カーソル位置")
+  end
+end)
+
+test.test("段落を探す途中の通信エラーは取り直し、古いピンに当たる本文を使わない", function()
+  for _, key in ipairs({ "AXSelectedTextMarkerRange", "AXUIElementForTextMarker", "AXRole", "AXEditableAncestor" }) do
+    for _, persistent in ipairs({ false, true }) do
+      local state, target = boot()
+      local part, body, leaf = formatted(state, target)
+      part.text, part.AXNumberOfCharacters, body.offset = "前📍尾", 4, 2
+      local element = key == "AXRole" and leaf or key == "AXEditableAncestor" and part or body
+      local method = key == "AXUIElementForTextMarker" and "parameterizedAttributeValue" or "attributeValue"
+      local read, failed = element[method], false
+      element[method] = function(self, name, ...)
+        if name == key and (persistent or not failed) then
+          failed = true
+          return nil, "Messaging failed"
+        end
+        return read(self, name, ...)
+      end
+      if persistent then
+        state.reserve()
+        test.equal(0, #state.pinEvents)
+        test.equal(false, state.key.enabled)
+      else
+        state.depart()
+        part.text = "前🍏📍尾"
+        state.copy()
+        state.activate(target)
+        state.drain()
+        state.finished()
+        expectKeys(state, "cmd+c")
+        test.equal("前🍏📍尾", part.text)
+      end
+      test.truthy(failed)
+    end
+  end
+end)
+
+test.test("段落自体にフォーカスがあっても、元の選択を直接選んで置換する", function()
+  local state, target = boot()
+  local part, body = formatted(state, target, 2)
+  local read = part.parameterizedAttributeValue
+  function part:parameterizedAttributeValue(name, arg)
+    if name == "AXStringForRange" then return read(self, name, arg) end
+    return body:parameterizedAttributeValue(name, arg)
+  end
+  target.ax.AXFocusedUIElement = part
+  state.depart()
+  state.copy()
+  state.activate(target)
+  state.drain()
+  state.finished()
+  expectKeys(state, "cmd+c cmd+v")
+  test.equal("前中", part.text)
+end)
+
+test.test("直接選んだ範囲が段落の境界を越えたら次の段落は置換しない", function()
+  local state, target = boot()
+  local part, body = formatted(state, target, 2)
+  state.depart()
+  state.copy()
+  state.activate(target)
+  state.tick()
+  body.AXSelectedTextMarkerRange.last = element({ AXRole = "AXTextArea" })
+  state.drain()
+  state.tick(2)
+  state.finished()
+  expectKeys(state, "cmd+c")
+  test.equal("前📍後尾", part.text)
+  test.equal(0, part.AXSelectedTextRange.length)
+end)
+
+test.test("Shift＋左で末尾が縮まず先頭側に選択が伸びたら解除して中止する", function()
+  local state, target = boot()
+  local field = target.ax.AXFocusedUIElement
+  field.AXSelectedTextRange.length = 2
+  state.depart()
+  state.copy()
+  state.activate(target)
+  state.tick()
+  state.tick()
+  expectKeys(state, "cmd+c shift+left shift+left")
+  field.AXSelectedTextRange = { location = 0, length = 6 }
+  state.tick()
+  state.finished()
+  test.equal(0, field.AXSelectedTextRange.length)
+  test.equal("🍏📍後尾", field.text)
+end)
+
+test.test("予約した段落よりも前に追記されて本文の選択位置がずれたら中止する", function()
+  local state, target = boot()
+  local part, body = formatted(state, target)
+  state.depart()
+  body.start = body.start + 1
+  state.copy()
+  state.activate(target)
+  state.drain()
+  state.tick(2)
+  state.finished()
+  test.equal("前📍後尾", part.text)
+  expectKeys(state, "cmd+c shift+right")
+end)
+
+test.test("本文で選択した位置が段落側とずれたら、貼り付けも削除もしない", function()
+  for _, change in ipairs({
+    function(p) p.AXSelectedTextRange.length = 1 end,
+    function(p) p.AXSelectedTextRange.location = 0 end,
+  }) do
+    for _, cancel in ipairs({ false, true }) do
+      local state, target = boot()
+      local part, body = formatted(state, target)
+      if cancel then state.reserve(); state.toggle() else state.depart(); state.copy(); state.activate(target) end
+      state.tick()
+      state.tick()
+      local read = body.attributeValue
+      function body:attributeValue(name)
+        if name == "AXSelectedTextRange" then return { location = 4, length = 2 } end
+        return read(self, name)
+      end
+      change(part)
+      body.markerLength = 2
+      state.drain()
+      state.tick(2)
+      state.finished()
+      test.equal("前📍後尾", part.text)
+      expectKeys(state, cancel and "shift+right" or "cmd+c shift+right")
+    end
+  end
+end)
+
+test.test("段落内の手前に別のピンを足して予約位置にピンが2つ重なれば中止する", function()
+  local state, target = boot()
+  local part = formatted(state, target)
+  part.AXSelectedTextRange.location = 2
+  state.depart()
+  part.AXSelectedTextRange.location = 2
+  replace(part, "📍")
+  state.copy()
+  state.activate(target)
+  state.drain()
+  state.finished()
+  expectKeys(state, "cmd+c")
+  test.equal("前後📍📍尾", part.text)
+end)
+
+test.test("同じ段落にフォーカスが移っても書き換えた選択部分を消したり再選択したりしない", function()
+  for _, cancel in ipairs({ true, false }) do
+    local state, target = boot()
+    local part = formatted(state, target, 2)
+    state.reserve()
+    part.text = "前📍重要"
+    target.ax.AXFocusedUIElement = part
+    if cancel then state.toggle() else state.activate(state.applications.Source); state.copy(); state.activate(target) end
+    state.drain()
+    state.finished()
+    test.equal(cancel and "前重要" or "前中重要", part.text)
+    test.equal(0, part.AXSelectedTextRange.length)
+  end
+end)
+
+test.test("ピンの削除後の一時的な AX 応答遅延を待ち、変更されたテキストは再選択しない", function()
+  for _, changed in ipairs({ false, true }) do
+    local state, target = boot()
+    local part = formatted(state, target, 2)
+    state.reserve()
+    state.toggle()
+    state.tick()
+    state.tick()
+    state.tick()
+    test.equal("前後尾", part.text)
+    part.timeoutOnce = true
+    state.tick()
+    test.equal(true, state.key.enabled)
+    if changed then part.text = "前重要" end
+    state.drain()
+    state.finished()
+    test.equal(changed and 0 or 2, part.AXSelectedTextRange.length)
+  end
+end)
+
 test.test("アプリ名や DOM の ID に依存せず、本文と段落の間でフォーカスが変わっても同じピンを使う", function()
   for _, cancel in ipairs({ false, true }) do
     local state, target, source = boot()
