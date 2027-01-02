@@ -201,21 +201,22 @@ hidutil property --set '{"UserKeyMapping":[]}'
 | [init.lua](init.lua) | Hammerspoon が最初に読むファイル。設定を検証してから各機能を起動します |
 | `modules/` | 各機能の実装 |
 | `tests/`、`scripts/check` | 自動テスト |
+| `tests/vm/`、`scripts/vm-check` | 貼り付けの予約を VM の Hammerspoon で試す実機確認 |
 | [docs/configuration.md](docs/configuration.md) | 設定ガイド。`config.lua` の書き方と各機能の動き |
 | [docs/verification.md](docs/verification.md) | 検証手順。変更後の自動検証と実機確認 |
 | [docs/design.md](docs/design.md) | 設計。構成、原則、設計判断 |
 | [CONTEXT.md](CONTEXT.md) | 用語集 |
-| [AGENTS.md](AGENTS.md)、[CLAUDE.md](CLAUDE.md) | AI エージェント向けの作業の決まり |
+| [AGENTS.md](AGENTS.md) | AI エージェント向けの作業の決まり |
 | [Evals](evals/README.md) | 過去に手戻りを招いた状況を一時リポジトリで再現する評価 |
 
 ## 開発する
 
 `init.lua` や `modules/` を変更する場合の流れです。
 
-1. 自動テスト用の Lua をインストールします。
+1. `lua` と `luac` がなければ用意します。Hammerspoon と同じ 5.4 系を `~/.cache/hammerspoon-config` に置くので、作業ディレクトリが変わっても再利用できます。Xcode Command Line Tools が必要です。
 
    ```bash
-   brew install lua
+   ./scripts/setup-lua
    ```
 
 2. 変更する前に [設計](docs/design.md) で構成と原則を確かめます。
@@ -223,7 +224,6 @@ hidutil property --set '{"UserKeyMapping":[]}'
 
    ```bash
    ./scripts/check
-   git diff --check
    ```
 
 4. [検証手順](docs/verification.md) に沿って、変更した操作を実機で確かめます。

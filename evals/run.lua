@@ -1,5 +1,5 @@
 -- scripts/eval が用意した一時ディレクトリ内で、各ケースを独立して実行する。
-local dir, total, failed = nil, 0, 0
+local dir, checks, scenarios = nil, 0, {}
 
 local function read(path)
   local file = assert(io.open(dir .. "/" .. path))
@@ -22,6 +22,13 @@ local function replace(path, from, to)
   write(path, text:sub(1, first - 1) .. to .. text:sub(last + 1))
 end
 
+-- 後から直した箇所を壊す。直す前の版（original がある版）では、そのままの形を評価する。
+local function regress(path, fixed, broken, original)
+  local text = read(path)
+  if text:find(fixed, 1, true) then return replace(path, fixed, broken) end
+  assert(text:find(original, 1, true), path .. " の再現箇所を特定できません")
+end
+
 local function command(cmd)
   local pipe = assert(io.popen("cd " .. dir .. " && (" .. cmd .. ") 2>&1"))
   local output = pipe:read("a")
@@ -41,7 +48,8 @@ local worktree, staged = "./scripts/check", "./scripts/check --staged"
 local function check(cmd, expectSuccess, ...)
   local status = "git ls-files --stage && git diff --cached --binary && git status --short"
   local before = run(status)
-  local copy = "../before" .. total .. (cmd == staged and "s" or "w")
+  checks = checks + 1
+  local copy = "../before" .. checks
   run("cp -R . " .. copy)
   local output, code = command(cmd)
   assert(run(status) == before, cmd .. " が Git の状態を変更しました")
@@ -58,21 +66,11 @@ local function check(cmd, expectSuccess, ...)
   return output
 end
 
-local function scenario(id, name, fn)
-  if arg[1] and arg[1] ~= id then return end
-  total = total + 1
-  dir = "case" .. total
-  assert(os.execute("cp -R base " .. dir))
-  local ok, err = pcall(fn)
-  print((ok and "ok" or "not ok") .. " - " .. id .. "  " .. name)
-  if not ok then
-    failed = failed + 1
-    print(err)
-  end
-end
+local function scenario(id, name, fn) table.insert(scenarios, { id = id, name = name, fn = fn }) end
 
 scenario("clean", "正常な作業ツリーとステージの両方を受け入れる", function()
-  check(worktree, true)
+  local output = check(worktree, true)
+  assert(not output:find("未 push", 1, true), "ほかの変更がないのに、未 push の変更を知らせました")
   check(staged, true)
 end)
 
@@ -170,9 +168,83 @@ scenario("switcher", "単一ウィンドウを隠す前の AX 問い合わせを
   check(worktree, false, "not ok - App Switcher", "AX で最前面かを問い合わせない")
 end)
 
+scenario("stale", "持ち帰りで AX の応答遅れを入力欄の消失とみなす条件が残っていたら検出する", function()
+  regress("modules/fetch.lua", "  if valid == false then return finish(t, LOST) end\n  if not t.returning", "  if not valid then return finish(t, LOST) end\n  if not t.returning", "if not available(t) then return finish(t, LOST) end")
+  check(worktree, false, "not ok - 持ち帰りは AX の応答が途切れても")
+end)
+
+scenario("selection", "選択範囲を一度読めないだけで、貼り付け後に元のテキストが残る退行を検出する", function()
+  regress("modules/fetch.lua", '  if hashErr == "Messaging failed" then\n', "  if false then\n", "t.originalHash = selectionHash(view.field, view.original)")
+  check(worktree, false, "not ok - 選択範囲への持ち帰りは AX の応答が途切れても")
+end)
+
+scenario("paragraph", "置換の直前に段落を一度確かめられないだけで中止する退行を検出する", function()
+  replace("modules/fetch.lua", "if not validParagraph(t) then return end\n  local text", "if not validParagraph(t) then return finish(t, LOST) end\n  local text")
+  check(worktree, false, "not ok - 段落単位の入力欄でも、持ち帰りは AX の応答が途切れても")
+end)
+
+scenario("trailing", "作業ツリーの行末空白を、別のコマンドに頼らず検出する", function()
+  write("README.md", read("README.md") .. "\nExample  \n")
+  check(worktree, false, "README.md", "trailing whitespace")
+end)
+
+scenario("lua", "Lua がなければ用意する方法を示し、用意した後は PATH を変えずに検証できる", function()
+  local bin = run("dirname \"$(command -v lua)\""):gsub("\n", "")
+  local env = "XDG_CACHE_HOME=\"$PWD/../cache\" PATH=/usr/bin:/bin "
+  check(env .. worktree, false, "scripts/setup-lua")
+  run("mkdir -p ../cache/hammerspoon-config/lua-5.4 && ln -s '" .. bin .. "' ../cache/hammerspoon-config/lua-5.4/bin")
+  check(env .. worktree, true)
+end)
+
+scenario("unpushed", "別ブランチにだけある変更を知らせ、push された後は知らせない", function()
+  run("git init -q --bare ../origin && git remote add origin ../origin && git push -q origin HEAD:refs/heads/main")
+  write("modules/fetch.lua", read("modules/fetch.lua") .. "-- example\n")
+  run("git checkout -qb parallel && git -c user.name=Eval -c user.email=eval@example.invalid commit -qam parallel-change && git checkout -q -")
+  local id = run("git rev-parse --short parallel"):gsub("\n", "")
+  check(worktree, true, id .. " parallel parallel-change")
+  check(staged, true, id .. " parallel parallel-change")
+  write("config.lua", "broken")
+  check(worktree, false, id .. " parallel parallel-change")
+  run("git checkout -q config.lua")
+  run("git push -q origin parallel")
+  assert(not check(worktree, true):find(id, 1, true), "push 済みの変更を未 push と知らせました")
+end)
+
+local function runCase(case)
+  dir = case.id .. "/repo"
+  assert(os.execute("mkdir " .. case.id .. " && cp -R base " .. dir))
+  local ok, err = pcall(case.fn)
+  print((ok and "ok" or "not ok") .. " - " .. case.id .. "  " .. case.name)
+  if not ok then print(err) end
+  return ok
+end
+
+local passed, total = 0, 0
+if arg[1] then
+  for _, case in ipairs(scenarios) do
+    if case.id == arg[1] then
+      total = 1
+      if runCase(case) then passed = 1 end
+    end
+  end
+else
+  -- ケースは別々のリポジトリで動くので、8件ずつ並行して実行する。
+  total = #scenarios
+  for first = 1, total, 8 do
+    local pipes = {}
+    for i = first, math.min(first + 7, total) do
+      table.insert(pipes, assert(io.popen("lua -E '" .. arg[0] .. "' " .. scenarios[i].id .. " 2>&1")))
+    end
+    for _, pipe in ipairs(pipes) do
+      io.write((pipe:read("a"):gsub("%d+/%d+ passed\n$", "")))
+      if pipe:close() then passed = passed + 1 end
+    end
+  end
+end
+
 if total == 0 then
   io.stderr:write("該当する評価ケースがありません\n")
   os.exit(2)
 end
-print(string.format("%d/%d passed", total - failed, total))
-if failed > 0 then os.exit(1) end
+print(string.format("%d/%d passed", passed, total))
+if passed < total then os.exit(1) end

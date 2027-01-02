@@ -4,18 +4,18 @@
 
 ## 自動検証
 
-`lua` と `luac` が必要です（`brew install lua`）。リポジトリのルートで次を実行します。
+リポジトリのルートで次を実行します。`lua` と `luac` がなければ、先に `./scripts/setup-lua` で用意します。
 
 ```sh
 ./scripts/check
-git diff --check
 ```
 
-`./scripts/check` は Lua の構文と実装ファイルの追跡状態を調べます。次に fake `hs` で `init.lua` を一度起動し、設定やモジュールを読み込めなければ、その原因を示して止まります。起動できれば `tests/*_test.lua` のすべてを実行します。Hammerspoon には接続しません。
+`./scripts/check` は Lua の構文と実装ファイルの追跡状態を調べます。次に fake `hs` で `init.lua` を一度起動し、設定やモジュールを読み込めなければ、その原因を示して止まります。起動できれば `tests/*_test.lua` のすべてを実行し、最後に未ステージの差分の空白を調べます。Hammerspoon には接続しません。
 
 - 手元の `init.lua`、`config.lua`、`modules/*.lua` が未追跡または `git add -N` の状態なら、テストが通っても検証全体は失敗します。確認のためにファイルをステージする必要はありません。
-- `git diff --check` は未ステージの差分の空白を調べます。コミット前は `git diff --cached` で対象を確認し、`./scripts/check --staged` を実行します。ステージ済みの差分の空白を調べ、次のコミットに入る内容を一時ディレクトリに展開して、その版の `scripts/check` を実行します。何もステージしていなければ現在のコミットが対象です。
-- 成功したテスト名も見るには `lua tests/run.lua`、1ファイルだけなら `lua tests/run.lua tests/hotkeys_test.lua` を実行します。検証ツールやテストの検出力を変更したら、[Evals](../evals/README.md) で失敗を取りこぼさないか確かめます。
+- ほかのローカルブランチにだけある実装・テストの変更は「未 push の変更」として表示します。成否には影響しません。同じファイルに触れるなら、作業を進める前に `git show` で内容を確かめます。
+- 終了コードを確かめられるよう、`;` や `| tail` でほかのコマンドとつながずに実行します。コミット前は `git diff --cached` で対象を確認し、`./scripts/check --staged` を実行します。ステージ済みの差分の空白を調べ、次のコミットに入る内容を一時ディレクトリに展開して、その版の `scripts/check` を実行します。何もステージしていなければ現在のコミットが対象です。
+- 1ファイルだけ試すには `./scripts/check tests/hotkeys_test.lua` を実行します。成功したテスト名も表示します。検証ツールやテストの検出力を変更したら、[Evals](../evals/README.md) で失敗を取りこぼさないか確かめます。
 
 [init_test.lua](../tests/init_test.lua) は、登録した Hotkey の件数と再読み込み通知の件数を `config.lua` の設定件数と照合します。個人用の割り当てで失敗した場合は、まず同梱版との違いを切り分けます。`⌃G` で Google Chrome に切り替えるなど、個別に確認する割り当てを同梱版でも変えたときは、テストと README も更新してください。
 
@@ -25,6 +25,7 @@ git diff --check
 | Config Preflight | 型・項目名・キー名の検証、打ち間違いの候補、問題の集約、Hotkey Identity の重複と範囲による使い分け、Plan への変換と問題があるときに Plan を返さないこと、設定データを変更しないこと | [preflight_test.lua](../tests/preflight_test.lua)、[chord_test.lua](../tests/chord_test.lua) |
 | Hotkey | send の繰り返しと once、run の Command と関数・失敗時の表示、only / except の切り替え、表示名とファイル名のどちらでも Scope が一致すること、登録・有効化できない組み合わせの報告、表示名 | [hotkeys_test.lua](../tests/hotkeys_test.lua) |
 | 貼り付けの予約 | 本文へのピンの入力・置換・取り消し、手動の移動、別ウィンドウ、入力欄と選択範囲の照合、コピーの成否と非公開の型、入力ソースの復帰、途中の操作・画面ロック・失敗時の解除、キーの重複と有効期間 | [fetch_test.lua](../tests/fetch_test.lua)、[preflight_test.lua](../tests/preflight_test.lua)、[init_test.lua](../tests/init_test.lua) |
+| 貼り付けの予約の応答遅れ | 予約・持ち帰り・取り消しのどの問い合わせから AX の応答が途切れても、入力の反映が遅れても、正しく完了するか本文を変えずに断ること。取り消し後の選択範囲。本文全体と段落単位の入力欄の両方 | [fetch_faults_test.lua](../tests/fetch_faults_test.lua) |
 | アプリの照合 | 表示名とファイル名での一致、名前の一部だけでは一致しないこと、Dock に出るアプリの優先、最前面のアプリを先に確かめること、バンドルを持たないプロセスが混ざっても例外を出さないこと、AX を使わない最前面の判定 | [apps_test.lua](../tests/apps_test.lua) |
 | Safe Reload | 対象ファイルだけを監視し、同じ内容の保存を無視すること、設定に問題がある場合や `init.lua`・読み込み済みモジュールに構文エラーがある場合に再読み込みしないこと、Command からの強制再読み込み | [reloader_test.lua](../tests/reloader_test.lua) |
 | Input Remap・Input Source | hidutil に渡す変換、解除、失敗の記録、最前面アプリに応じた英数・かな、表示名とファイル名のどちらで書いたアプリでも切り替わること | [remap_test.lua](../tests/remap_test.lua)、[input_source_test.lua](../tests/input_source_test.lua) |
@@ -90,6 +91,10 @@ git diff --check
 - [ ] 複数のディスプレイでは、各ディスプレイで現在表示中の Space にあるウィンドウを優先する。
 
 ### 貼り付けの予約
+
+共有 VM（`macvm`）がある Mac では、先に `./scripts/vm-check` を実行します。VM の中だけで Hammerspoon 1.1.1 を起動し、標準の入力欄と WebKit の段落を持つ本文の間で、予約から持ち帰り・取り消しまでを実際のキー入力で試します。1分半ほどかかります。普段の Hammerspoon とクリップボードには触れません。「未解決」は既知の不具合で、終了コードには影響しません。今は、WebKit の本文で文字を選んで予約すると、持ち帰りが中止されて 📍 が残る1件です。
+
+`vm-check` は Electron、Typora、物理キー、別ウィンドウ、画面ロックを試しません。次の項目は別に確認し、試していないものを報告に残してください。T3 Code の入力欄は Tiptap なので、`contenteditable` だけのページでは代わりになりません。
 
 ⌘C でクリップボードが上書きされ、📍 は下書きや編集履歴に残りえます。テスト用の入力欄と素材を使います。初期設定で ⌃ は Caps Lock、⌘ は左 Control の位置です。
 

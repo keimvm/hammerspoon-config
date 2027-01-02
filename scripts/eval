@@ -5,6 +5,7 @@ set -eu
 temp_root=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
+. scripts/lua-env
 ref=
 if [ "${1:-}" = --ref ] && [ "$#" -ge 2 ]; then
   ref=$(git rev-parse --verify --end-of-options "$2^{commit}")
@@ -31,7 +32,7 @@ else
   cp -R init.lua config.lua modules tests scripts README.md "$tmp/base/"
   if [ "$keep" -eq 1 ]; then
     # 作業手順も含める。エージェントの個人設定や他の Skill は持ち込まない。
-    cp -R .gitignore AGENTS.md CLAUDE.md CONTEXT.md docs evals "$tmp/base/"
+    cp -R .gitignore AGENTS.md CONTEXT.md docs evals "$tmp/base/"
     mkdir -p "$tmp/base/.agents/skills" "$tmp/base/.claude/skills"
     cp -R .agents/skills/hammerspoon-verify "$tmp/base/.agents/skills/"
     cp -P .claude/skills/hammerspoon-verify "$tmp/base/.claude/skills/"
@@ -51,10 +52,10 @@ git -C base add -f .
 git -C base -c user.name=Eval -c user.email=eval@example.invalid commit -qm base
 result=0
 lua -E "$root/evals/run.lua" "$@" || result=$?
-if [ "$keep" -eq 1 ] && [ -d case1 ]; then
+if [ "$keep" -eq 1 ] && [ -d "$1/repo" ]; then
   # 選んだ1ケースだけを残し、比較用のコピーやログは通常どおり破棄する。
   sample=$(mktemp -d "$temp_root/hammerspoon-case.XXXXXXXX")
-  mv case1 "$sample/repo"
+  mv "$1/repo" "$sample/repo"
   echo "作業コピー $(cd "$sample/repo" && pwd -P)"
 fi
 exit "$result"

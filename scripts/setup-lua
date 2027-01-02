@@ -1,0 +1,29 @@
+#!/bin/sh
+# 検証に使う Lua を利用者のキャッシュに一度だけ用意し、すべての worktree で使い回す。Homebrew や sudo は使わない。
+set -eu
+
+# Hammerspoon に組み込まれている 5.4 系に合わせる。
+version=5.4.8
+sha256=4f18ddae154e793e46eeab727c59ef1c0c0c2b744e7b94219710d76f530629ae
+dest=${XDG_CACHE_HOME:-$HOME/.cache}/hammerspoon-config/lua-5.4
+
+if [ -x "$dest/bin/lua" ] && [ -x "$dest/bin/luac" ]; then
+  echo "用意済みです $dest/bin"
+  exit 0
+fi
+
+mkdir -p "$(dirname "$dest")"
+tmp=$(mktemp -d "$dest.XXXXXXXX")
+trap 'rm -rf "$tmp"' EXIT
+trap 'exit 1' HUP INT TERM
+curl -fsSL --retry 2 --max-time 60 -o "$tmp/lua.tar.gz" "https://www.lua.org/ftp/lua-$version.tar.gz"
+echo "$sha256  $tmp/lua.tar.gz" | shasum -a 256 -c - >/dev/null
+tar -xzf "$tmp/lua.tar.gz" -C "$tmp"
+make -C "$tmp/lua-$version" >"$tmp/build.log" 2>&1 || { tail -20 "$tmp/build.log" >&2; exit 1; }
+
+mkdir "$tmp/new" "$tmp/new/bin"
+cp "$tmp/lua-$version/src/lua" "$tmp/lua-$version/src/luac" "$tmp/new/bin/"
+"$tmp/new/bin/lua" -v
+# 別の worktree が先に用意していれば、そちらを使う。
+[ -e "$dest" ] || mv "$tmp/new" "$dest"
+echo "用意しました $dest/bin"

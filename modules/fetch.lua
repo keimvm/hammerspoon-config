@@ -53,8 +53,9 @@ end
 -- 同じ長さの書き換えにも気付けるよう、予約中は照合用のハッシュだけを保持する。
 local function selectionHash(field, range)
   if range.length == 0 or hs.eventtap.isSecureInputEnabled() then return end
-  local text = field:parameterizedAttributeValue("AXStringForRange", range)
+  local text, err = field:parameterizedAttributeValue("AXStringForRange", range)
   if type(text) == "string" and text ~= "" then return hs.hash.SHA256(text) end
+  return nil, err
 end
 
 local function belongsTo(part, body, window)
@@ -114,7 +115,7 @@ local function destination()
   local paragraph = paragraphPosition(field, window, range)
   if paragraph == false then
     paragraph = paragraphPosition(field, window, range)
-    if not paragraph then return end
+    if paragraph == false then return end
   end
   local t = {
     app = app, target = target, window = window, field = field, original = range,
@@ -124,7 +125,13 @@ local function destination()
     inputSource = hs.keycodes.currentSourceID(),
   }
   local view = paragraph or t
-  t.originalHash = selectionHash(view.field, view.original)
+  local hash, hashErr = selectionHash(view.field, view.original)
+  if hashErr == "Messaging failed" then
+    -- 読めないまま予約すると、持ち帰ったときに選択範囲を黙って残してしまう。
+    hash, hashErr = selectionHash(view.field, view.original)
+    if hashErr == "Messaging failed" then return end
+  end
+  t.originalHash = hash
   return t
 end
 
@@ -431,7 +438,9 @@ local function restoreSelection(t)
   if t.restore.length > 0 then
     local view = t.paragraph or t
     if not validParagraph(t) then return end
-    if selectionHash(view.field, view.original) ~= t.originalHash then return finish(t) end
+    local hash = selectionHash(view.field, view.original)
+    if not hash then return end
+    if hash ~= t.originalHash then return finish(t) end
     if not apps.isFrontmost(t.app) or hs.eventtap.isSecureInputEnabled() then return finish(t) end
     if not selectText(t, range, t.restore.length) then return end
     t.desired = nil
@@ -498,12 +507,19 @@ local function replacePin(t)
 end
 
 local function returnToPin(t, manual)
-  if not available(t) then return finish(t, LOST) end
+  local valid = available(t)
+  if valid == false then return finish(t, LOST) end
+  if not t.returning then
+    t.returning = true
+    watchInput(t)
+    waitFor(t, function() returnToPin(t, manual) end, LOST)
+  end
+  -- 応答が遅れている間は、上限のないウィンドウ操作を始めずに待つ。
+  if valid == nil then return end
   -- 予約後に書き足せるよう、復帰を始める時点から文字数の変化を監視する。
   t.returnLength = t.field:attributeValue("AXNumberOfCharacters")
   -- 同じアプリの別ウィンドウから戻るときは、アプリの前面化通知が来ない。
-  t.returning, t.returned = true, manual or apps.isFrontmost(t.app)
-  watchInput(t)
+  t.returned = manual or apps.isFrontmost(t.app)
   if not manual and (not t.returned or focused(t.app) ~= t.window) then
     appSwitcher.returnTo(t.app, t.target)
   end

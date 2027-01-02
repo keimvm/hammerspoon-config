@@ -6,8 +6,26 @@ TMPDIR=$(CDPATH= cd -- "${TMPDIR:-/tmp}" && pwd -P)
 export TMPDIR
 repo_root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo_root"
+. scripts/lua-env
 
-if [ "$#" -eq 1 ] && [ "$1" = --staged ]; then
+# 別の worktree や別の Mac は origin から始まる。届いていない変更に気付かないと、同じ箇所を別々に直してしまう。
+report_unpushed() {
+  # --staged が検証に使う一時リポジトリにはコミットがない。
+  git rev-parse -q --verify HEAD >/dev/null || return 0
+  commits=$(git log --branches --not HEAD --remotes --format='  %h %S %s' -- init.lua config.lua modules tests scripts)
+  [ -n "$commits" ] || return 0
+  echo "この作業に含まれていない、未 push の変更があります。git show --stat で確かめ、同じファイルに触れるなら利用者に伝えてください"
+  printf '%s\n' "$commits" | sed 's| refs/heads/| |' | awk 'NR <= 10 { print } END { if (NR > 10) print "  ほか " NR - 10 " 件" }'
+}
+
+case "$#:${1:-}" in
+  0: | 1:--staged) ;;
+  *:tests/*) exec lua -E tests/run.lua "$@" ;;
+  *) echo "usage: ./scripts/check [--staged | tests/FILE_test.lua...]" >&2; exit 2 ;;
+esac
+report_unpushed
+
+if [ "$#" -eq 1 ]; then
   # git add -N の空ファイルを含めず、コミットされる内容で検証スクリプト自体も実行する。
   tmp=$(mktemp -d "$TMPDIR/hammerspoon-staged.XXXXXXXX")
   trap 'rm -rf "$tmp"' EXIT
@@ -28,12 +46,9 @@ if [ "$#" -eq 1 ] && [ "$1" = --staged ]; then
     ./scripts/check
   )
   exit 0
-elif [ "$#" -ne 0 ]; then
-  echo "usage: ./scripts/check [--staged]" >&2
-  exit 2
 fi
 
-luac -p init.lua config.lua modules/*.lua tests/*.lua tests/support/*.lua
+luac -p init.lua config.lua modules/*.lua tests/*.lua tests/support/*.lua tests/vm/*.lua
 
 # 追加漏れがあってもテストまで実行し、一度の検証で両方の問題を知らせる。
 untracked=$(git ls-files --others -- init.lua config.lua 'modules/*.lua')
@@ -61,6 +76,7 @@ LUA
 
 lua -E tests/run.lua --quiet
 
+git --no-pager diff --check || { echo "Lua のテストは成功しましたが、差分の空白で検証に失敗しました" >&2; exit 1; }
 if [ -n "$untracked$intent" ]; then
   echo "Lua のテストは成功しましたが、実装ファイルの追加漏れで検証に失敗しました" >&2
   exit 1
