@@ -25,7 +25,10 @@ end
 
 local function element(attributes)
   function attributes:setTimeout(value) self.timeout = value; return self end
-  function attributes:isValid() return not self.invalid end
+  function attributes:isValid()
+    if self.timeoutOnce then self.timeoutOnce = nil; return nil, "Messaging failed" end
+    return not self.invalid
+  end
   function attributes:attributeValue(name)
     test.equal(0.05, self.timeout)
     test.truthy(name ~= "AXValue" and name ~= "AXSelectedText", "入力欄全体や選択した文章を読まない")
@@ -40,6 +43,11 @@ local function element(attributes)
   end
   function attributes:parameterizedAttributeValue(name, range)
     test.equal(0.05, self.timeout)
+    if name == "AXBoundsForRange" then
+      test.equal(0, range.length)
+      if range.location == self.paragraphStart then return self.caretBounds end
+      return nil
+    end
     test.equal("AXStringForRange", name)
     if range == self.AXSelectedTextRange and range.length > 0 then
       self.original = { location = range.location, length = range.length }
@@ -107,6 +115,10 @@ local function boot(returnChord)
     return true
   end
 
+  -- 同じ本文を編集していても、フォーカス要素だけが段落に変わることがある。
+  local function editor()
+    return state.editor or target.ax.AXFocusedUIElement
+  end
   state.pinEvents = {}
   hs.eventtap.event.newKeyEvent = function(_, _, down)
     local event = {}
@@ -117,7 +129,7 @@ local function boot(returnChord)
       test.equal("📍", self.text)
       table.insert(state.pinEvents, down and "down" or "up")
       if down then
-        local f = target.ax.AXFocusedUIElement
+        local f = editor()
         test.equal(0, f.AXSelectedTextRange.length, "元の選択範囲を入力で消さない")
         local function typePin() replace(f, self.text) end
         if state.deferPin then state.insert = typePin else typePin() end
@@ -132,7 +144,7 @@ local function boot(returnChord)
       test.equal("shift", table.concat(mods, "+"))
       test.equal(target, dest)
       test.equal(target, state.frontmostApplication)
-      local f = target.ax.AXFocusedUIElement
+      local f = editor()
       local r = f.AXSelectedTextRange
       if f.ignoreArrow then return end
       if key == "left" and f.spansBreak then f.spansBreak = false; return end
@@ -147,7 +159,7 @@ local function boot(returnChord)
     if key == "v" or key == "delete" then
       test.equal(target, dest)
       test.equal(target, state.frontmostApplication)
-      local f = target.ax.AXFocusedUIElement
+      local f = editor()
       local range = f.AXSelectedTextRange
       test.truthy(not f.spansBreak, "次の段落を巻き込まない")
       test.truthy(range.length >= 2)
@@ -243,6 +255,190 @@ test.test("段落間の空行や案内文が消える欄でも、入力前後の
     test.equal(example.result, f.text)
     test.equal(0, #state.alerts)
   end
+end)
+
+test.test("空行への入力直後に AX の応答が遅れても、ピンを再送せずに照合し直す", function()
+  for _, name in ipairs({ "AXFocusedWindow", "AXFocusedUIElement" }) do
+    local state, target, source = boot()
+    local f = target.ax.AXFocusedUIElement
+    f.text, f.AXNumberOfCharacters = "前\n\n\n後", 5
+    f.AXSelectedTextRange.location = 3
+    state.toggle()
+    f.text, f.AXNumberOfCharacters = "前\n\n📍\n\n後", 8
+    target.ax[name].timeoutOnce = true
+    state.tick()
+    test.equal(true, state.key.enabled)
+    state.activate(source)
+    state.copy()
+    state.activate(target)
+    state.drain()
+    state.finished()
+    test.equal("前\n\n中\n\n後", f.text)
+    test.equal("down,up", table.concat(state.pinEvents, ","))
+    test.equal(0, #state.alerts)
+  end
+end)
+
+test.test("予約開始時の AX 通信エラーは同じ欄で一度だけ再確認する", function()
+  for _, name in ipairs({ "AXRole", "AXSelectedTextRange" }) do
+    for _, persistent in ipairs({ false, true }) do
+      local state, target = boot()
+      local f = target.ax.AXFocusedUIElement
+      local read, calls = f.attributeValue, 0
+      function f:attributeValue(key)
+        if key == name then
+          calls = calls + 1
+          if calls == 1 or persistent then return nil, "Messaging failed" end
+        end
+        return read(self, key)
+      end
+      state.reserve()
+      test.equal(persistent and 0 or 2, #state.pinEvents)
+      if persistent then test.equal(2, calls) end
+    end
+  end
+end)
+
+test.test("入力前に文字数が読めなくなっても待ち、元の長さを確認できたときだけピンを送る", function()
+  for _, changed in ipairs({ false, true }) do
+    local state, target = boot()
+    local f = target.ax.AXFocusedUIElement
+    local read = f.attributeValue
+    function f:attributeValue(name)
+      local value = read(self, name)
+      if name == "AXNumberOfCharacters" then self.AXNumberOfCharacters = nil end
+      return value
+    end
+    state.toggle()
+    test.equal(0, #state.pinEvents)
+    f.attributeValue, f.AXNumberOfCharacters = read, changed and 5 or 4
+    state.drain()
+    test.equal(changed and 0 or 2, #state.pinEvents)
+    test.equal(not changed, state.key.enabled)
+  end
+end)
+
+test.test("AX の応答を待ってもピンの確認期限を延ばさず、無効になった入力欄では即座に中止する", function()
+  for _, invalid in ipairs({ false, true }) do
+    local state, target = boot()
+    local f = target.ax.AXFocusedUIElement
+    state.toggle()
+    f.invalid, f.timeoutOnce = invalid, not invalid
+    state.tick(1.49)
+    if not invalid then
+      test.equal(true, state.key.enabled)
+      state.tick()
+    end
+    state.finished()
+    test.contains(state.alerts[1], "予約できませんでした")
+    test.equal("down,up", table.concat(state.pinEvents, ","))
+    test.equal(0, #state.keyStrokes)
+  end
+end)
+
+-- 同じ選択でも、本文は文頭から、段落はその先頭から位置を数える。
+local function nestedArea(target, start)
+  local body = target.ax.AXFocusedUIElement
+  body.AXWindow, body.AXSelectedTextMarkerRange = target.ax.AXFocusedWindow, {}
+  body.paragraphStart, body.caretBounds = start, { x = 30, y = 100, w = 2, h = 22 }
+  local child = element({
+    AXRole = "AXTextArea", AXWindow = body.AXWindow,
+    AXEditableAncestor = body, AXHighestEditableAncestor = body,
+    AXSelectedTextMarkerRange = body.AXSelectedTextMarkerRange,
+    paragraphStart = 0, caretBounds = { x = 30, y = 100, w = 2, h = 22 },
+    AXNumberOfCharacters = 0, text = "",
+  })
+  return child
+end
+
+test.test("アプリ名や DOM の ID に依存せず、本文と段落の間でフォーカスが変わっても同じピンを使う", function()
+  for _, cancel in ipairs({ false, true }) do
+    local state, target, source = boot()
+    local body = target.ax.AXFocusedUIElement
+    local paragraph = nestedArea(target, 3)
+    body.text, body.AXNumberOfCharacters = "前\n\n\n後", 5
+    body.AXSelectedTextRange.location = 3
+    paragraph.AXSelectedTextRange = { location = 0, length = 0 }
+    local editor, other = body, paragraph
+    if cancel then editor, other = paragraph, body end
+    -- 空行で予約したときの段落先頭は、本文と見かけの位置がずれることがある。
+    paragraph.caretBounds.y = 120
+    target.ax.AXFocusedUIElement, state.editor = editor, editor
+    state.reserve()
+    test.equal(cancel and "📍" or "前\n\n📍\n後", editor.text)
+    replace(editor, "追記")
+    -- 選択を表す2つの範囲は、位置の起点だけが異なる。
+    paragraph.caretBounds.y = 100
+    local read = other.attributeValue
+    function other:attributeValue(name)
+      if name == "AXSelectedTextRange" then
+        local r = editor.AXSelectedTextRange
+        return { location = r.location + (cancel and 3 or -3), length = r.length }
+      end
+      return read(self, name)
+    end
+    target.ax.AXFocusedUIElement = other
+    if cancel then
+      state.toggle()
+    else
+      state.activate(source)
+      state.copy()
+      state.activate(target)
+    end
+    state.drain()
+    state.finished()
+    test.equal(cancel and "追記" or "前\n\n中追記\n後", editor.text)
+    test.equal(0, #state.alerts)
+  end
+end)
+
+test.test("編集可能な親が同じでも、別の入力欄や段落の先頭を照合できない欄では置換しない", function()
+  for _, change in ipairs({
+    function(c) c.AXRole = "AXTextField" end,
+    function(c) c.AXSubrole = "AXSecureTextField" end,
+    function(c) c.AXEnabled = false end,
+    function(c) c.AXWindow = element({}) end,
+    function(c) c.AXEditableAncestor = element({ AXRole = "AXGroup" }) end,
+    function(c) c.AXHighestEditableAncestor = nil end,
+    function(c) c.AXSelectedTextMarkerRange = {} end,
+    function(c, b) c.AXSelectedTextMarkerRange, b.AXSelectedTextMarkerRange = nil, nil end,
+    function(c) c.caretBounds.x = 80 end,
+    function(c) c.caretBounds = nil end,
+    function(c) c.caretBounds = {} end,
+    function(c, b) c.caretBounds.h, b.caretBounds.h = 0, 0 end,
+  }) do
+    local state, target, source = boot()
+    local body = target.ax.AXFocusedUIElement
+    local child = nestedArea(target, 2)
+    child.AXSelectedTextRange = { location = 2, length = 0 }
+    state.depart()
+    state.copy()
+    change(child, body)
+    target.ax.AXFocusedUIElement = child
+    state.activate(target)
+    state.drain()
+    state.tick(2)
+    state.finished()
+    expectKeys(state, "cmd+c")
+    test.equal("🍏📍後尾", body.text)
+  end
+end)
+
+test.test("本文の中の独立した入力欄では、その欄だけを使って予約と取り消しができる", function()
+  local state, target = boot()
+  local body = target.ax.AXFocusedUIElement
+  local child = nestedArea(target, 2)
+  child.caretBounds.x = 80
+  child.AXSelectedTextRange = { location = 0, length = 0 }
+  target.ax.AXFocusedUIElement = child
+  state.reserve()
+  test.equal("📍", child.text)
+  state.toggle()
+  state.drain()
+  state.finished()
+  test.equal("", child.text)
+  test.equal("🍏後尾", body.text)
+  test.equal(0, #state.alerts)
 end)
 
 test.test("移動でカーソルが先頭へ戻るか一時的に読めなくても、新しく現れたピンを確認できる", function()
