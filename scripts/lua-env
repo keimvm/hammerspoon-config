@@ -1,0 +1,9 @@
+# scripts/check と scripts/eval が読み込む。lua と luac がなければ scripts/setup-lua で用意したものを使う。
+if ! command -v lua >/dev/null || ! command -v luac >/dev/null; then
+  PATH="${XDG_CACHE_HOME:-$HOME/.cache}/hammerspoon-config/lua-5.4/bin:$PATH"
+  export PATH
+  if ! command -v lua >/dev/null || ! command -v luac >/dev/null; then
+    echo "lua と luac がないため、検証を始めていません。./scripts/setup-lua で用意して、もう一度実行してください" >&2
+    exit 127
+  fi
+fi

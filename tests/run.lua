@@ -1,11 +1,11 @@
 package.path = "./?.lua;./?/init.lua;" .. package.path
 
--- ファイルを指定しなければ tests/*_test.lua をすべて実行する。
+-- 指定したファイルを実行する。指定しなければ tests/*_test.lua をすべて実行する。
 local quiet = arg[1] == "--quiet"
 if quiet then table.remove(arg, 1) end
 local testFiles = {}
 if arg[1] then
-  testFiles = { arg[1] }
+  testFiles = { table.unpack(arg) }
 else
   local listing = assert(io.popen("ls tests/*_test.lua"))
   for file in listing:lines() do table.insert(testFiles, file) end

@@ -1,0 +1,23 @@
+#!/bin/sh
+# 共有 VM（macvm）の Hammerspoon で、貼り付けの予約を実際のキー入力で試す。普段の Hammerspoon とクリップボードには触れない。
+set -eu
+
+version=1.1.1
+sha256=11bb1c90faf5427f37c7bd4fe7eab9774ae43e1d5cb020c5b3088dac32849efa
+cd "$(dirname -- "$0")/.."
+PATH="$PATH:$HOME/.local/bin"
+command -v macvm >/dev/null || { echo "macvm がないため、実機の確認を始めていません" >&2; exit 127; }
+
+cache=${XDG_CACHE_HOME:-$HOME/.cache}/hammerspoon-config
+zip=$cache/Hammerspoon-$version.zip
+if [ ! -f "$zip" ]; then
+  mkdir -p "$cache"
+  tmp=$(mktemp "$zip.XXXXXXXX")
+  trap 'rm -f "$tmp"' EXIT
+  curl -fsSL --retry 2 --max-time 120 -o "$tmp" \
+    "https://github.com/Hammerspoon/hammerspoon/releases/download/$version/Hammerspoon-$version.zip"
+  echo "$sha256  $tmp" | shasum -a 256 -c - >/dev/null
+  mv "$tmp" "$zip"
+fi
+echo "$sha256  $zip" | shasum -a 256 -c - >/dev/null
+macvm run --stdin -- /bin/sh tests/vm/run.sh <"$zip"
