@@ -485,6 +485,7 @@ test.test("選択していた文章は予約時には残し、持ち帰った時
   state.copy()
   state.activate(target)
   state.drain()
+  state.tick()
   test.equal("🍏中尾", f.text)
   state.finished()
 end)
@@ -514,6 +515,36 @@ test.test("段落末のピンを置換・削除しても、元の選択を戻し
       state.finished()
       test.equal(0, #state.alerts)
     end
+  end
+end)
+
+test.test("範囲を縮める途中の長さが一度だけ返っても、置換と取り消し後の再選択が完了する", function()
+  for _, cancel in ipairs({ false, true }) do
+    local state, target = boot()
+    local f = target.ax.AXFocusedUIElement
+    f.AXSelectedTextRange.length = 2
+    state.depart()
+    if cancel then state.toggle() else state.copy() end
+    state.activate(target)
+
+    -- Electron が2回目の Shift+← を処理しても、AX には1回目の長さが残る。
+    local read, intermediate = f.attributeValue, false
+    function f:attributeValue(name)
+      local value = read(self, name)
+      local last = state.keyStrokes[#state.keyStrokes]
+      if not intermediate and name == "AXSelectedTextRange" and last and last.key == "left" then
+        intermediate = true
+        return { location = value.location, length = value.length + 1 }
+      end
+      return value
+    end
+    for _ = 1, 12 do state.tick() end
+    test.truthy(intermediate)
+    state.finished()
+    test.equal(cancel and "🍏後尾" or "🍏中", f.text)
+    test.equal(cancel and 2 or 3, f.AXSelectedTextRange.location)
+    test.equal(cancel and 2 or 0, f.AXSelectedTextRange.length)
+    test.equal(0, #state.alerts)
   end
 end)
 
@@ -1312,7 +1343,7 @@ test.test("貼り付け直前に選択していた部分だけが書き換わっ
   state.depart()
   state.copy()
   state.activate(target)
-  for _ = 1, 4 do state.tick() end
+  state.drain()
   expectKeys(state, "cmd+c shift+left shift+left shift+right shift+right")
   test.equal(4, f.AXSelectedTextRange.length)
   f.text = "🍏📍重要"

@@ -280,6 +280,12 @@ local function selectText(t, range, length)
     return
   elseif t.selecting == "shrink" then
     if n >= length then return end
+    -- 1回目の Shift+← だけが AX に反映された長さで伸ばし始めると、
+    -- 2回目の ← と次の → が相殺される。短くなった長さを次の照合でも確かめる。
+    if n ~= t.fromLength then
+      t.fromLength = n
+      return
+    end
   elseif t.selecting == "first" then
     if n == 0 then return end
     if n == length then return true end
