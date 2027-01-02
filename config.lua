@@ -30,8 +30,8 @@ return {
     { "ctrl+r", app = "Zed" },
     { "ctrl+g", app = "Google Chrome" },
 
-    -- Ctrl + V で本文に 📍 を入れた後も、そのまま続きを書ける。もう一度押すと取り消す。
-    -- 移動先の Command + C で元の入力欄に戻り、追記を残してピンを置き換える。予約外は普通のコピー。
+    -- Ctrl + V で本文に 📍 を入れる。自分で戻って追記しても予約は続く。もう一度押すと取り消す。
+    -- 移動先の Command + C で元の入力欄に戻り、📍 だけを置き換える。予約外は普通のコピー。
     { "ctrl+v", reservePaste = true },
     { "cmd+c", bringBack = true },
 
