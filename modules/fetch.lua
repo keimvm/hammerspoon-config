@@ -31,9 +31,12 @@ local function secure(field)
 end
 
 local function selection(field)
-  if not TEXT[field:attributeValue("AXRole")] or field:attributeValue("AXEnabled") == false
+  local role, err = field:attributeValue("AXRole")
+  if not role then return nil, err end
+  if not TEXT[role] or field:attributeValue("AXEnabled") == false
       or field:attributeValue("AXEditable") == false then return end
-  local range = field:attributeValue("AXSelectedTextRange")
+  local range, rangeErr = field:attributeValue("AXSelectedTextRange")
+  if not range then return nil, rangeErr end
   if type(range) == "table" and type(range.location) == "number" and range.location >= 0
       and type(range.length) == "number" and range.length >= 0 then return range end
 end
@@ -58,8 +61,11 @@ local function destination()
   local app = hs.application.frontmostApplication()
   if not app or hs.eventtap.isSecureInputEnabled() then return end
   local window, field = focused(app)
-  local range = field and not secure(field) and selection(field)
-  local target = window and window:asHSWindow()
+  if not window or not field or secure(field) then return end
+  -- 予約開始時はまだ確認タイマーがない。通信失敗時だけ同じ要素で一度やり直す。
+  local range, err = selection(field)
+  if err == "Messaging failed" then range = selection(field) end
+  local target = window:asHSWindow()
   if not (target and range and canMark(field) and apps.isFrontmost(app)) then return end
   return {
     app = app, target = target, window = window, field = field, original = range,
@@ -75,13 +81,41 @@ local function available(t)
   return t.app:isRunning() and t.window:isValid() and t.field:isValid()
 end
 
+-- 同じ本文でも、入力や選択でフォーカスが本文全体と段落の間を移る。
+-- 予約時の要素を使い続け、フォーカスが変わったときだけ両者の対応を確かめる。
+local function sameEditor(t, field)
+  if field == t.field then return true end
+  if not t.placed or secure(t.field) then return false end
+  local part, body = field, t.field
+  if field:attributeValue("AXEditableAncestor") ~= t.field then
+    if t.field:attributeValue("AXEditableAncestor") ~= field then return false end
+    part, body = t.field, field
+  end
+  if part:attributeValue("AXHighestEditableAncestor") ~= body
+      or part:attributeValue("AXRole") ~= "AXTextArea" or body:attributeValue("AXRole") ~= "AXTextArea"
+      or part:attributeValue("AXWindow") ~= t.window or body:attributeValue("AXWindow") ~= t.window then return false end
+  local marker = part:attributeValue("AXSelectedTextMarkerRange")
+  if not marker or marker ~= body:attributeValue("AXSelectedTextMarkerRange") then return false end
+  local r, whole = selection(part), selection(body)
+  if not r or not whole or r.length ~= whole.length or r.location > whole.location then return false end
+
+  -- 独立した入力欄でも親と選択マーカーを共有することがある。段落末の座標は
+  -- 次の行を指す場合があるので、両方の選択位置から求めた段落の先頭を照合する。
+  local start = { location = whole.location - r.location, length = 0 }
+  local a = part:parameterizedAttributeValue("AXBoundsForRange", { location = 0, length = 0 })
+  if type(a) ~= "table" or type(a.x) ~= "number" or type(a.y) ~= "number"
+      or type(a.w) ~= "number" or type(a.h) ~= "number" or a.h <= 0 then return false end
+  local b = body:parameterizedAttributeValue("AXBoundsForRange", start)
+  return type(b) == "table" and a.x == b.x and a.y == b.y and a.w == b.w and a.h == b.h
+end
+
 -- nil は復帰途中のため再試行、false は別の場所と判明したため中止。
 local function targetRange(t)
   if not apps.isFrontmost(t.app) then return nil end
   local window, field = focused(t.app)
   if not window or not field then return nil end
   if secure(field) then return false end
-  if window ~= t.window or field ~= t.field then
+  if window ~= t.window or not sameEditor(t, field) then
     -- ウィンドウを切り替えた直後は、前の欄を返すことがある。
     if t.returning and not t.desired then return nil end
     return false
@@ -91,7 +125,7 @@ local function targetRange(t)
     if not document then return nil end
     if document ~= t.document then return false end
   end
-  return selection(field)
+  return selection(t.field)
 end
 
 local function stopWaiting(t)
@@ -157,7 +191,11 @@ local function pinText(t)
 end
 
 local function confirmPin(t)
-  if not available(t) or secure(t.field) then return finish(t, NOT_INSERTED) end
+  -- AX の応答が間に合わないと isValid は false（無効）ではなく nil を返す。
+  -- ピンは送信済みなので、確認だけを元の期限内でやり直す。
+  local valid = available(t)
+  if valid == nil then return end
+  if not valid or secure(t.field) then return finish(t, NOT_INSERTED) end
   local length = t.field:attributeValue("AXNumberOfCharacters")
   if t.initialLength and not length then return end
   if pinText(t) ~= PIN then return end
@@ -190,7 +228,11 @@ local function insertPin(t)
   local range = targetRange(t)
   if range == false or not apps.isFrontmost(t.app) then return finish(t, NOT_INSERTED) end
   if not range or range.location ~= t.pin.location or range.length ~= 0 then return end
-  if t.initialLength and t.field:attributeValue("AXNumberOfCharacters") ~= t.initialLength then return finish(t, NOT_INSERTED) end
+  if t.initialLength then
+    local length = t.field:attributeValue("AXNumberOfCharacters")
+    if not length then return end
+    if length ~= t.initialLength then return finish(t, NOT_INSERTED) end
+  end
   if hs.eventtap.isSecureInputEnabled() or not apps.isFrontmost(t.app) then return finish(t, NOT_INSERTED) end
 
   -- 本文は保存しない。末尾など、残りが2単位未満なら範囲を読み取れなくてもピンはない。
