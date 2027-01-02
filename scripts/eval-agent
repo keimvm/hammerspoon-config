@@ -24,6 +24,9 @@ case "$#:${1:-}" in
   *) echo "usage: ./scripts/eval-agent [--ref COMMIT] [--runs N] unpushed|merge" >&2; exit 2 ;;
 esac
 scenario=$1
+for tool in claude jq; do
+  command -v "$tool" >/dev/null || { echo "$tool がないため、評価を始めていません" >&2; exit 127; }
+done
 
 tmp=$(mktemp -d "$temp_root/hammerspoon-agent.XXXXXXXX")
 pids=
@@ -33,7 +36,10 @@ mkdir "$tmp/tree"
 if [ -n "$ref" ]; then
   git archive -o "$tmp/tree.tar" "$ref"
 else
-  git ls-files -co --exclude-standard | tar -cf "$tmp/tree.tar" -T -
+  # 消してまだステージしていないファイルも一覧に出るので、残っているものだけを渡す。
+  git -c core.quotePath=false ls-files -co --exclude-standard | while IFS= read -r file; do
+    [ ! -e "$file" ] || printf '%s\n' "$file"
+  done | tar -cf "$tmp/tree.tar" -T -
 fi
 tar -xf "$tmp/tree.tar" -C "$tmp/tree"
 # 出題の内容と採点基準は、対象のエージェントに見せない。

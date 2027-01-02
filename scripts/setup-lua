@@ -24,6 +24,9 @@ make -C "$tmp/lua-$version" >"$tmp/build.log" 2>&1 || { tail -20 "$tmp/build.log
 mkdir "$tmp/new" "$tmp/new/bin"
 cp "$tmp/lua-$version/src/lua" "$tmp/lua-$version/src/luac" "$tmp/new/bin/"
 "$tmp/new/bin/lua" -v
-# 別の worktree が先に用意していれば、そちらを使う。
-[ -e "$dest" ] || mv "$tmp/new" "$dest"
+# 別の worktree が先に用意していれば、そちらを使う。中身が欠けていれば入れ替える。
+if [ ! -x "$dest/bin/lua" ] || [ ! -x "$dest/bin/luac" ]; then
+  [ ! -e "$dest" ] || mv "$dest" "$tmp/old"
+  mv "$tmp/new" "$dest"
+fi
 echo "用意しました $dest/bin"

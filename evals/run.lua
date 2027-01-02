@@ -173,9 +173,9 @@ scenario("stale", "持ち帰りで AX の応答遅れを入力欄の消失とみ
   check(worktree, false, "not ok - 持ち帰りは AX の応答が途切れても")
 end)
 
-scenario("selection", "選択範囲を一度読めないだけで、貼り付け後に元のテキストが残る退行を検出する", function()
-  regress("modules/fetch.lua", '  if hashErr == "Messaging failed" then\n', "  if false then\n", "t.originalHash = selectionHash(view.field, view.original)")
-  check(worktree, false, "not ok - 選択範囲への持ち帰りは AX の応答が途切れても")
+scenario("document", "文書名を一度取得できないだけで別の文書とみなして中止する退行を検出する", function()
+  replace("modules/fetch.lua", "if not document then return nil end", "if not document then return false end")
+  check(worktree, false, "not ok - 持ち帰りは AX の応答が途切れても")
 end)
 
 scenario("paragraph", "置換の直前に段落を一度確かめられないだけで中止する退行を検出する", function()
@@ -230,10 +230,11 @@ if arg[1] then
 else
   -- ケースは別々のリポジトリで動くので、8件ずつ並行して実行する。
   total = #scenarios
+  local script = arg[0]:gsub("'", "'\\''")
   for first = 1, total, 8 do
     local pipes = {}
     for i = first, math.min(first + 7, total) do
-      table.insert(pipes, assert(io.popen("lua -E '" .. arg[0] .. "' " .. scenarios[i].id .. " 2>&1")))
+      table.insert(pipes, assert(io.popen("lua -E '" .. script .. "' " .. scenarios[i].id .. " 2>&1")))
     end
     for _, pipe in ipairs(pipes) do
       io.write((pipe:read("a"):gsub("%d+/%d+ passed\n$", "")))

@@ -17,7 +17,11 @@ local PRIVATE = {
 local PIN, PIN_LENGTH = "📍", 2
 local POLL_SECONDS, WAIT_SECONDS = 0.02, 1.5
 local LOST = "予約した入力欄か 📍 を確認できないため、中止しました"
-local NOT_INSERTED = "予約できませんでした。📍 が残っていたら消してください"
+local SHORTENED = "本文が短くなり、📍 を区別できないため中止しました"
+local SWITCHED = "操作先が切り替わったため、中止しました"
+local SECURE = "セキュア入力中のため、中止しました"
+local CHANGED = "コピー内容が変わったため、貼り付けませんでした"
+local NOT_INSERTED = "予約できませんでした"
 local returnKey, returnLabel
 local active
 
@@ -49,15 +53,6 @@ local function canMark(field)
   return false
 end
 
--- ピンに加えて置き換えるのは、予約時に本人が選択していたテキストだけ。
--- 同じ長さの書き換えにも気付けるよう、予約中は照合用のハッシュだけを保持する。
-local function selectionHash(field, range)
-  if range.length == 0 or hs.eventtap.isSecureInputEnabled() then return end
-  local text, err = field:parameterizedAttributeValue("AXStringForRange", range)
-  if type(text) == "string" and text ~= "" then return hs.hash.SHA256(text) end
-  return nil, err
-end
-
 local function belongsTo(part, body, window)
   return part:attributeValue("AXEditableAncestor") == body
       and part:attributeValue("AXHighestEditableAncestor") == body
@@ -67,10 +62,11 @@ local function belongsTo(part, body, window)
 end
 
 -- マーカーから最も近い入力欄まで。子要素や本文の検索はしない。
+-- 箇条書きは1段入れ子になるごとに親が2つ増える。
 local function paragraphAt(body, marker)
   if not marker then return end
   local node = ax.bounded(body:parameterizedAttributeValue("AXUIElementForTextMarker", marker))
-  for _ = 1, 6 do
+  for _ = 1, 20 do
     if not node or node == body then return node end
     local role = node:attributeValue("AXRole")
     if not role then return end
@@ -87,23 +83,33 @@ local function paragraphPosition(field, window, range)
   local marker, err = field:attributeValue("AXSelectedTextMarkerRange")
   if err == "Messaging failed" then return false end
   if not marker or type(marker.startMarker) ~= "function" then return end
-  local part = paragraphAt(field, marker:startMarker())
+  local part, inner = paragraphAt(field, marker:startMarker()), false
   if not part then return false end
   if part == field then
     -- 段落自体にフォーカスがある場合も、選択を段落内で照合できる。
-    if not field:attributeValue("AXEditableAncestor") then return end
+    local ancestor, ancestorErr = field:attributeValue("AXEditableAncestor")
+    if ancestorErr == "Messaging failed" then return false end
+    if not ancestor then return end
+    -- Chromium は欄自身を返す。別の要素なら、先頭のさらに手前に前の段落がある。
+    inner = ancestor ~= field
   elseif not belongsTo(part, field, window)
       or part:attributeValue("AXSelectedTextMarkerRange") ~= marker then return false end
   local r, n = selection(part), part:attributeValue("AXNumberOfCharacters")
   if not r or not n or r.length ~= range.length or r.location > range.location
       or r.location + r.length > n then return false end
-  return { field = part, original = r, initialLength = n }
+  return { field = part, pin = { location = r.location, length = PIN_LENGTH }, initialLength = n, inner = inner }
 end
 
 local function destination()
   local app = hs.application.frontmostApplication()
   if not app or hs.eventtap.isSecureInputEnabled() then return end
   local window, field = focused(app)
+  -- 初回の AX 問い合わせが間に合わないときだけ、取得済みの要素が同じか確認して再試行する。
+  if not window or not field then
+    local w, f = focused(app)
+    if (window and window ~= w) or (field and field ~= f) then return end
+    window, field = w, f
+  end
   if not window or not field or secure(field) then return end
   -- 予約開始時はまだ確認タイマーがない。通信失敗時だけ同じ要素で一度やり直す。
   local range, err = selection(field)
@@ -117,22 +123,14 @@ local function destination()
     paragraph = paragraphPosition(field, window, range)
     if paragraph == false then return end
   end
-  local t = {
-    app = app, target = target, window = window, field = field, original = range,
+  return {
+    app = app, target = target, window = window, field = field, selected = range.length > 0,
+    pin = { location = range.location, length = PIN_LENGTH },
     paragraph = paragraph,
     document = window:attributeValue("AXDocument"),
     initialLength = field:attributeValue("AXNumberOfCharacters"),
     inputSource = hs.keycodes.currentSourceID(),
   }
-  local view = paragraph or t
-  local hash, hashErr = selectionHash(view.field, view.original)
-  if hashErr == "Messaging failed" then
-    -- 読めないまま予約すると、持ち帰ったときに選択範囲を黙って残してしまう。
-    hash, hashErr = selectionHash(view.field, view.original)
-    if hashErr == "Messaging failed" then return end
-  end
-  t.originalHash = hash
-  return t
 end
 
 local function available(t)
@@ -169,8 +167,9 @@ local function targetRange(t)
   if not window or not field then return nil end
   if secure(field) then return false end
   if window ~= t.window or not sameEditor(t, field) then
-    -- ウィンドウを切り替えた直後は、前の欄を返すことがある。
-    if t.returning and not t.desired then return nil end
+    -- ウィンドウを切り替えた直後は、前の欄を返すことがある。本文と段落の対応も、
+    -- 応答が1つ途切れるだけで確かめられない。別の欄に移っていれば期限で中止する。
+    if t.returning then return nil end
     return false
   end
   if t.document then
@@ -190,30 +189,40 @@ local function sameRange(a, b)
   return a and a.location == b.location and a.length == b.length
 end
 
-local function extendedLeft(t, range)
-  return t.selecting == "shrink" and range and range.location < t.desired.location
-      and range.location + range.length == t.desired.location + t.desired.length
-end
-
 local function finish(t, message)
   if active ~= t then return end
   active = nil
   -- 自動選択の反映前も含め、割り込んだ入力で元のテキストを上書きしないようにする。
-  if t.desired and not hs.eventtap.isSecureInputEnabled() then
+  -- 文字を選び始めた後は、応答がなくて今の選択が分からなくても解除する。
+  if t.previous and not hs.eventtap.isSecureInputEnabled() then
     local range = targetRange(t)
-    if sameRange(range, t.previous) or (range and range.location == t.desired.location) or extendedLeft(t, range) then
-      local caret = { location = t.previous.location + t.previous.length, length = 0 }
+    if t.selecting or sameRange(range, t.previous) or sameRange(range, t.caret)
+        or (range and range.location == t.pin.location) then
+      -- 先頭には AX で移動できないことがある。先頭のピンでは、その直後より手前に置かない。
+      local pos = math.max(t.previous.location + t.previous.length, t.pin.location == 0 and PIN_LENGTH or 0)
+      local caret = { location = pos, length = 0 }
+      -- 欄が固まっていると、AX の解除は続けて打った文字より後に処理される。キーでも解除しておく。
+      if t.selecting and apps.isFrontmost(t.app) then hs.eventtap.keyStroke({}, "left", 0, t.app) end
       if not t.field:setAttributeValue("AXSelectedTextRange", caret) then
-        message = "選択を解除できませんでした"
+        message = (message or "") .. " 選択を解除できませんでした"
       end
     end
   end
   returnKey:disable()
   stopWaiting(t)
-  if t.input then t.input:stop() end
+  -- すぐに止めると、監視の順番を待っているキーが失われる。続けて打った文字を通してから止める。
+  if t.input then t.inputStop = hs.timer.doAfter(0.1, function() t.input:stop() end) end
+  if t.observer then t.observer:stop() end
   if t.sleep then t.sleep:stop() end
   if t.item then t.item:delete() end
-  if message then ui.toast(message, 2) end
+  if message then
+    if t.copied and hs.pasteboard.changeCount() == t.copied then
+      message = "コピー済み。" .. message .. "\n貼り付け先を確認し、📍 が残っていればそれだけを選んで ⌘V"
+    elseif not t.restore and t.pinDeadline then
+      message = message .. "。📍 が残っていたら消してください"
+    end
+    ui.toast(message, 3)
+  end
 end
 
 -- 入力や復帰が反映されるまで短く待つ。予約中に素材を探す時間には制限を設けない。
@@ -223,10 +232,15 @@ local function waitFor(t, step, message)
   if t.timer then return end
   t.timer = hs.timer.doEvery(POLL_SECONDS, function()
     if active ~= t or not t.step then return end
-    if hs.eventtap.isSecureInputEnabled() then return finish(t, "セキュア入力中のため、中止しました") end
+    if hs.eventtap.isSecureInputEnabled() then return finish(t, SECURE) end
     if hs.timer.secondsSinceEpoch() >= t.deadline then return finish(t, t.timeoutMessage) end
     t.step(t)
   end)
+end
+
+local function matches(event, chord)
+  return chord and event:getType() == hs.eventtap.event.types.keyDown
+      and event:getKeyCode() == hs.keycodes.map[chord.key] and event:getFlags():containExactly(chord.mods)
 end
 
 -- 自動処理中に次の操作が始まったら、その入力を止めずに自動処理だけをやめる。
@@ -235,32 +249,52 @@ local function watchInput(t)
   local events = hs.eventtap.event.types
   t.input = hs.eventtap.new({ events.keyDown, events.leftMouseDown, events.rightMouseDown, events.otherMouseDown },
     function(event)
+      if active ~= t then return false end
       -- 処理を始めたキーのリピート・連打だけは、新しい操作に数えず1回にまとめる。
-      local trigger = t.trigger
-      if trigger and event:getType() == events.keyDown and event:getKeyCode() == hs.keycodes.map[trigger.key]
-          and event:getFlags():containExactly(trigger.mods) then return true end
-      finish(t)
+      if matches(event, t.trigger) then return true end
+      -- 予約キーを通常の割り込みとして通すと、Hotkey が新しい予約を作ってしまう。
+      if matches(event, t.reserveTrigger) then
+        M.toggleReservation(t.reserveTrigger)
+        return true
+      end
+      finish(t, t.restore and "カーソルの復元を中止しました" or "次の操作が始まったため、中止しました")
       return false
     end):start()
 end
 
 local function pinText(t, offset)
   local view = t.paragraph or t
-  local range = { location = view.original.location + (offset or 0), length = PIN_LENGTH }
+  local range = { location = view.pin.location + (offset or 0), length = PIN_LENGTH }
   return view.field:parameterizedAttributeValue("AXStringForRange", range)
 end
 
 local function hadPin(t)
   local view = t.paragraph or t
-  local before = pinText(t)
+  local before, err = pinText(t)
   if type(before) == "string" then return before == PIN end
-  if view.initialLength and view.initialLength < view.original.location + PIN_LENGTH then return false end
+  if view.initialLength and view.initialLength < view.pin.location + PIN_LENGTH then return false end
+  return nil, err
 end
 
 local function validParagraph(t)
   if not t.paragraph then return true end
   local part = t.paragraph.field
   return part == t.field or (part:isValid() and belongsTo(part, t.field, t.window))
+end
+
+-- 自分で戻って編集したとき、古いピンが繰り上がった後に追記で文字数が戻ることがある。
+-- 変更通知が使える欄では短縮だけを覚える。通知が来ない欄でも復帰時の照合は行う。
+local function watchLength(t)
+  if not t.markedLength or not hs.axuielement.observer then return end
+  local ok, observer = pcall(function()
+    return hs.axuielement.observer.new(t.app:pid()):addWatcher(t.field, "AXValueChanged"):callback(function()
+      if active ~= t or t.returning or t.shortened or not apps.isFrontmost(t.app)
+          or hs.eventtap.isSecureInputEnabled() or secure(t.field) then return end
+      local length = t.field:attributeValue("AXNumberOfCharacters")
+      if length and length < t.markedLength then t.shortened = true end
+    end):start()
+  end)
+  if ok then t.observer = observer end
 end
 
 local function confirmPin(t)
@@ -276,40 +310,55 @@ local function confirmPin(t)
   -- Electron では段落区切りや入力前の案内文が総文字数にだけ入る。
   -- 同じ位置にピンが新しく現れれば、総文字数の増減やフォーカス移動で失敗にしない。
   local markedLength = length
-  if t.hadPin ~= false or t.original.length > 0 then
-    -- 入力前が不明な場合と、元の選択も置換しうる場合は従来どおり増加分も照合する。
-    local range = selection(t.field)
-    if not range or range.length ~= 0 then return end
-    local typed = range.location - (t.original.location + PIN_LENGTH)
-    if typed < 0 then return end
-    markedLength = length and length - typed
-    if t.hadPin == nil and not t.initialLength then return end
-    if t.initialLength and (markedLength <= t.initialLength or markedLength > t.initialLength + PIN_LENGTH) then return end
-    if t.hadPin then
-      -- 既存のピンを今回のものと取り違えない。追記の後ろに元のピンが残るはず。
-      if not t.initialLength or markedLength ~= t.initialLength + PIN_LENGTH
-          or pinText(t, PIN_LENGTH + typed) ~= PIN then return end
+  local range, rangeErr = selection(t.field)
+  if rangeErr == "Messaging failed" then return end
+  local typed = range and range.length == 0 and range.location - (t.pin.location + PIN_LENGTH)
+  local expected = t.initialLength and t.initialLength + PIN_LENGTH
+  if t.selected and expected and length < expected then return end
+  if t.hadPin == false then
+    -- 変換中や移動後はカーソルで追記量を測れない。短縮の下限には追記を含めない。
+    if expected then
+      markedLength = math.min(length, expected)
+      -- 空欄の案内文や改行が消えて、ピンと追記だけになった場合。
+      -- 元が1単位以下の欄には、取り違える別のピンもない。
+      if t.pin.location == 0 and (t.initialLength < PIN_LENGTH
+          or (length < expected and range and range.location + range.length == length)) then
+        markedLength = PIN_LENGTH
+      end
     end
+    -- 空行に入力すると段落区切りが増える。別のピンの移動量にはこの1単位を含めない。
+    if expected and typed and typed >= 0 and length - typed == expected + 1 then
+      t.paragraphBreak = 1
+    end
+  else
+    -- 入力前が不明な場合や同じ位置にピンがあった場合は、増加分も照合する。
+    if not typed or typed < 0 or not t.initialLength then return end
+    markedLength = length - typed
+    if markedLength <= t.initialLength or markedLength > expected then return end
+    -- 既存のピンを今回のものと取り違えない。追記の後ろに元のピンが残るはず。
+    if t.hadPin and (markedLength ~= expected or pinText(t, PIN_LENGTH + typed) ~= PIN) then return end
   end
   t.markedLength, t.placed = markedLength, true
   stopWaiting(t)
-  if t.afterPin then t.afterPin() end
+  if t.afterPin then t.afterPin() else watchLength(t) end
 end
 
 local function insertPin(t)
   local range = targetRange(t)
   if range == false or not apps.isFrontmost(t.app) then return finish(t, NOT_INSERTED) end
-  if not range or range.location ~= t.original.location or range.length ~= 0 then return end
-  if t.initialLength then
-    local length = t.field:attributeValue("AXNumberOfCharacters")
-    if not length then return end
-    if length ~= t.initialLength then return finish(t, NOT_INSERTED) end
-  end
+  if not range or range.location ~= t.pin.location or range.length ~= 0 then return end
+  -- 予約時に読めなかった文字数は、入力前の今なら取り直せる。
+  local length, lengthErr = t.field:attributeValue("AXNumberOfCharacters")
+  if not length and (t.initialLength or lengthErr == "Messaging failed") then return end
+  t.initialLength = t.initialLength or length
+  if length ~= t.initialLength then return finish(t, NOT_INSERTED) end
   if hs.eventtap.isSecureInputEnabled() or not apps.isFrontmost(t.app) then return finish(t, NOT_INSERTED) end
 
   -- 本文は保存しない。末尾など、残りが2単位未満なら範囲を読み取れなくてもピンはない。
   if not validParagraph(t) then return end
-  t.hadPin = hadPin(t)
+  local hadErr
+  t.hadPin, hadErr = hadPin(t)
+  if hadErr == "Messaging failed" then return end
   if hs.eventtap.isSecureInputEnabled() or not apps.isFrontmost(t.app) then return finish(t, NOT_INSERTED) end
 
   -- Electron では AXSelectedText への書き込みが成功を返しても本文が変わらない。
@@ -335,164 +384,164 @@ local function canPaste()
   return ready
 end
 
-local function selectionAfterDelete(t, previous, useOriginal)
-  if useOriginal then return t.original end
+local function caretAfterDelete(t, previous)
   local pos = previous.location + previous.length
-  if pos > t.original.location then pos = math.max(t.original.location, pos - PIN_LENGTH) end
-  if pos ~= t.original.location then return { location = pos, length = 0 } end
+  if pos > t.pin.location then pos = math.max(t.pin.location, pos - PIN_LENGTH) end
+  if pos ~= t.pin.location then return { location = pos, length = 0 } end
 end
 
 -- 予約位置のピンだけを使う。手前への追記で別のピンがそこに移動し、元のピンも
 -- 増加分だけ先に見つかる場合は、どちらが正しいか判断せず両方を残す。
 local function ambiguousPin(t, current)
   if not t.markedLength then return false end
-  local added = current - t.markedLength
-  if added < PIN_LENGTH or added > t.original.location then return false end
+  local added = current - t.markedLength - (t.paragraphBreak or 0)
+  if added < PIN_LENGTH or added > t.pin.location then return false end
   return pinText(t, added) == PIN
-end
-
-local function selectByAX(t, range)
-  if not t.field:setAttributeValue("AXSelectedTextRange", range) then finish(t, LOST) end
 end
 
 -- 本文で選択した範囲が、予約した段落の同じピンから始まることも確かめる。
 -- リストの記号は選択文字列に含まれる場合があるので、マーカーでは長さを照合する。
-local function paragraphSelected(t, length)
+local function paragraphSelected(t)
+  if not t.paragraph then return true end
   local part = t.paragraph.field
   local r = selection(part)
-  if not r or r.location ~= t.paragraph.original.location or r.length ~= length then return false end
+  if not r or r.location ~= t.paragraph.pin.location or r.length ~= PIN_LENGTH then return false end
   local marker = t.field:attributeValue("AXSelectedTextMarkerRange")
   return marker and marker == part:attributeValue("AXSelectedTextMarkerRange")
       and paragraphAt(t.field, marker:startMarker()) == part
       and paragraphAt(t.field, marker:endMarker()) == part
-      and t.field:parameterizedAttributeValue("AXLengthForTextMarkerRange", marker) == length
+      and t.field:parameterizedAttributeValue("AXLengthForTextMarkerRange", marker) == PIN_LENGTH
 end
 
--- Electron は段落末と次の段落の先頭に同じ AX 位置を返す。
--- ピンの置換も、取り消した後の再選択も、終端をアプリの Shift+→ で決める。
-local function selectText(t, range, length)
-  if not t.desired then
-    t.previous = range
-    t.desired = { location = t.original.location, length = length }
-    if t.paragraph and (t.restore or length > PIN_LENGTH) then
-      -- 逆向きの選択では Shift＋← が先頭側に伸びる。段落内で両端を照合できれば直接選ぶ。
-      t.selecting = "paragraph"
-      return selectByAX(t, t.desired)
-    end
-    if t.restore then
-      -- 削除後のカーソルからまず1文字。結合文字や絵文字もアプリに数えさせる。
-      t.selecting = "first"
-      hs.eventtap.keyStroke({ "shift" }, "right", 0, t.app)
-      return
-    end
-    if length == PIN_LENGTH then
-      t.selecting = "caret"
-      return selectByAX(t, { location = t.original.location, length = 0 })
-    end
-    t.selecting = "range"
-    return selectByAX(t, t.desired)
-  end
+-- Tiptap は AX で先頭に移動できないことがある。その欄だけ、ピンの直後に置いてから ← で戻る。
+-- ほかの欄では使わない。先頭の ← で前のブロックや段落へ抜けるエディタがある。
+local function useArrows(t, range)
+  t.leftCount, t.extended, t.steady, t.caret = 0, false, 0, { location = PIN_LENGTH, length = 0 }
+  -- すでに直後か先頭なら指定しない。欄が固まっていると ← より後に処理され、先頭に戻ったカーソルを動かす。
+  if range.length == 0 and (range.location == 0 or range.location == PIN_LENGTH) then return end
+  if not t.field:setAttributeValue("AXSelectedTextRange", t.caret) then finish(t, LOST) end
+end
 
-  if extendedLeft(t, range) then return finish(t, LOST) end
-  if range.location ~= t.desired.location then return end
-  local n = range.length
-  if t.selecting == "paragraph" then return n == length and paragraphSelected(t, length) end
-  if t.selecting == "caret" then
-    if n ~= 0 then return end
-  elseif t.selecting == "range" then
-    if n < length then return end
-    -- 複数文字は一度まとめて選択し、末尾から戻す。段落境界だけを越えても
-    -- AX の長さは変わらないので、2回戻して実際に短くなったことを確認する。
-    t.selecting = "shrink"
-    hs.eventtap.keyStroke({ "shift" }, "left", 0, t.app)
-    hs.eventtap.keyStroke({ "shift" }, "left", 0, t.app)
+-- Tiptap では、AX で先頭に動いたように一瞬だけ見えることがあるので、続けて確かめる。
+local function steadyAtStart(t)
+  t.steady = (t.steady or 0) + 1
+  return t.steady >= 3
+end
+
+-- Electron は段落末と次の段落の先頭に同じ位置を返すので、境目とピンを越える2回が要る。
+-- 復帰直後は取り消されることもあるため、直後にいる間は間隔を空けて送り続ける。
+local function returnToStart(t, range)
+  if range.location == PIN_LENGTH then
+    t.leftCount = t.leftCount + 1
+    if t.leftCount <= 4 or t.leftCount % 4 == 0 then hs.eventtap.keyStroke({}, "left", 0, t.app) end
+  elseif range.location == 0 and (t.leftCount > 0 or t.selecting) then
+    -- 先頭に着いたと見えてから取り消されることもある。その分の ← をもう2回重ねておく。
+    -- やり直しでは、前の Shift＋→ がこれから効くこともある。必ず ← を挟んで選び直す。
+    hs.eventtap.keyStroke({}, "left", 0, t.app)
+    hs.eventtap.keyStroke({}, "left", 0, t.app)
+    return true
+  elseif range.location == 0 and range.length == 0 then
+    -- ← を送る前に、最初の AX の指示が遅れて効いた。
+    return steadyAtStart(t)
+  end
+end
+
+-- ピンの手前に置けたら true。
+local function caretReady(t, range, atStart)
+  t.checks = t.checks + 1
+  if sameRange(range, t.caret) then return not atStart or steadyAtStart(t) end
+  t.steady = 0
+  if atStart and t.checks >= 5 then useArrows(t, range) end
+end
+
+-- Shift＋→ だけを続けて送らない。遅れて重なると、照合した後に選択が利用者の文字まで広がる。
+local function selectPin(t, range)
+  local atStart = t.pin.location == 0 and not (t.paragraph and t.paragraph.inner)
+  if not t.previous or t.clearing then
+    if t.clearing and not sameRange(range, t.caret) then return end
+    -- 先頭への移動が取り消される欄では、離れる前の選択が戻り、Shift＋→ の結果と見分けられない。先に解除する。
+    t.clearing = not t.previous and atStart and range.length > 0
+    t.previous, t.checks = t.previous or range, 0
+    t.caret = { location = t.pin.location + (t.clearing and PIN_LENGTH or 0), length = 0 }
+    if not sameRange(range, t.caret) and not t.field:setAttributeValue("AXSelectedTextRange", t.caret) then
+      finish(t, LOST)
+    end
     return
-  elseif t.selecting == "shrink" then
-    if n >= length then return end
-    -- 1回目の Shift+← だけが AX に反映された長さで伸ばし始めると、
-    -- 2回目の ← と次の → が相殺される。短くなった長さを次の照合でも確かめる。
-    if n ~= t.fromLength then
-      t.fromLength = n
-      return
-    end
-  elseif t.selecting == "first" then
-    if n == 0 then return end
-    if n == length then return true end
-    if n > length then return finish(t, LOST) end
-    t.selecting = "range"
-    return selectByAX(t, t.desired)
-  else
-    if n == t.fromLength then return end
-    if n == length then return not t.paragraph or paragraphSelected(t, length) end
-    if t.selecting == "last" or n > length or n < t.fromLength then return finish(t, LOST) end
   end
-  -- 戻した2文字分まで。ピンだけのときは1回に限る。
-  t.selecting, t.fromLength = t.selecting == "shrink" and "extend" or "last", n
-  hs.eventtap.keyStroke({ "shift" }, "right", 0, t.app)
+  if not t.extended then
+    local move = t.leftCount and returnToStart or caretReady
+    if not move(t, range, atStart) then return end
+    t.extended, t.selecting, t.missed = true, true, 0
+    hs.eventtap.keyStroke({ "shift" }, "right", 0, t.app)
+    return
+  end
+  -- 先頭への移動が取り消されると、元の位置から選ばれる。後に文字がなければ何も選ばれない。
+  local missed = atStart and range.location > 0
+  if range.length == 0 then
+    t.missed = missed and t.missed + 1 or 0
+    if t.missed < 3 or (t.retries or 0) >= 2 then return end
+  end
+  if missed and (t.retries or 0) < 2 then
+    -- ← を挟むので、前の Shift＋→ が遅れて処理されても重ならない。
+    t.retries = (t.retries or 0) + 1
+    return useArrows(t, range)
+  end
+  if not sameRange(range, t.pin) then return finish(t, LOST) end
+  return paragraphSelected(t)
 end
 
-local function restoreSelection(t)
+local function restoreCaret(t)
   local range = targetRange(t)
-  if range == false then return finish(t) end
-  if not range or (not t.desired and (range.location ~= t.original.location or range.length ~= 0)) then return end
-  if t.restore.length > 0 then
-    local view = t.paragraph or t
-    if not validParagraph(t) then return end
-    local hash = selectionHash(view.field, view.original)
-    if not hash then return end
-    if hash ~= t.originalHash then return finish(t) end
-    if not apps.isFrontmost(t.app) or hs.eventtap.isSecureInputEnabled() then return finish(t) end
-    if not selectText(t, range, t.restore.length) then return end
-    t.desired = nil
-  elseif not t.field:setAttributeValue("AXSelectedTextRange", t.restore) then
-    return finish(t, "元の選択範囲に戻せませんでした")
+  if range == false then return finish(t, LOST) end
+  if not range or range.location ~= t.pin.location or range.length ~= 0 then return end
+  -- 削除がまだなら待つ。先にカーソルを動かすと、移した先の文字を消してしまう。
+  local length, lengthErr = t.field:attributeValue("AXNumberOfCharacters")
+  local text, textErr = pinText(t)
+  if lengthErr == "Messaging failed" or textErr == "Messaging failed" then return end
+  if text == PIN and not t.pinBehind and (not length or length == t.returnLength) then return end
+  if not t.field:setAttributeValue("AXSelectedTextRange", t.restore) then
+    return finish(t, "カーソルを元の位置に戻せませんでした")
   end
   finish(t)
 end
 
-local function readyToEdit(t)
-  return apps.isFrontmost(t.app) and not hs.eventtap.isSecureInputEnabled()
-      and (not t.copied or hs.pasteboard.changeCount() == t.copied)
+-- ほかの操作が割り込んでいれば、その理由を返す。
+local function interrupted(t)
+  if not apps.isFrontmost(t.app) then return SWITCHED end
+  if hs.eventtap.isSecureInputEnabled() then return SECURE end
+  if t.copied and hs.pasteboard.changeCount() ~= t.copied then return CHANGED end
 end
 
--- 置換はピンと変更されていない選択範囲、取り消しはピンだけ。
 local function replacePin(t)
-  if t.copied and hs.pasteboard.changeCount() ~= t.copied then
-    return finish(t, "コピー内容が変わったため、貼り付けませんでした")
-  end
+  if t.copied and hs.pasteboard.changeCount() ~= t.copied then return finish(t, CHANGED) end
   if not t.returned then return end
   local range = targetRange(t)
   if range == nil then return end
   if not range then return finish(t, LOST) end
   local current = t.field:attributeValue("AXNumberOfCharacters")
   if not current and (t.markedLength or t.returnLength) then return end
-  local view = t.paragraph or t
   if not validParagraph(t) then return end
   local text = pinText(t)
   if text == nil then return end
   -- 追記は許す。本文が短くなると、隣にあった別のピンが同じ位置に来ることがある。
-  if text ~= PIN or (t.markedLength and current < t.markedLength)
-      or (t.returnLength and current ~= t.returnLength) or ambiguousPin(t, current) then return finish(t, LOST) end
+  if t.markedLength and current < t.markedLength then return finish(t, SHORTENED) end
+  if text ~= PIN or (t.returnLength and current ~= t.returnLength) or ambiguousPin(t, current) then return finish(t, LOST) end
   t.returnLength = current
+  -- 文字数が分からない欄では、すぐ後ろの別の 📍 を、消えていない今回のピンと見分けられない。
+  if not current then t.pinBehind = pinText(t, PIN_LENGTH) == PIN end
 
-  -- 追記が元の選択範囲に入り込んでいる可能性があれば、ピンだけを対象にする。
-  local useOriginal = false
-  if t.originalHash and t.markedLength and current == t.markedLength then
-    local afterPin = { location = view.original.location + PIN_LENGTH, length = t.original.length }
-    local hash = selectionHash(view.field, afterPin)
-    if not hash then return end
-    useOriginal = hash == t.originalHash
-  end
-  local length = PIN_LENGTH + (t.copied and useOriginal and t.original.length or 0)
-  if t.desired and t.desired.length ~= length then return finish(t, LOST) end
-  if not readyToEdit(t) then return finish(t, LOST) end
-  if not selectText(t, range, length) then return end
-  if t.paragraph and not readyToEdit(t) then return finish(t, LOST) end
-  t.desired = nil
+  local reason = interrupted(t)
+  if reason then return finish(t, reason) end
+  if not selectPin(t, range) then return end
+  -- 段落の照合は問い合わせが多い。その間の割り込みも確かめる。
+  reason = interrupted(t)
+  if reason then return finish(t, reason) end
+  local previous = t.previous
+  t.previous = nil
   if t.copied then
     hs.eventtap.keyStroke({ "cmd" }, "v", 0, t.app)
   else
-    t.restore = selectionAfterDelete(t, t.previous, useOriginal)
+    t.restore = caretAfterDelete(t, previous)
     hs.eventtap.keyStroke({}, "delete", 0, t.app)
   end
   if t.inputSource and hs.keycodes.currentSourceID() ~= t.inputSource
@@ -500,34 +549,38 @@ local function replacePin(t)
     ui.toast("元の入力ソースに戻せませんでした")
   end
   if t.restore then
-    waitFor(t, restoreSelection, "元の選択範囲に戻せませんでした")
+    waitFor(t, restoreCaret, "カーソルを元の位置に戻せませんでした")
   else
     finish(t)
   end
 end
 
-local function returnToPin(t, manual)
+local function returnToPin(t)
+  if t.shortened then return finish(t, SHORTENED) end
   local valid = available(t)
   if valid == false then return finish(t, LOST) end
   if not t.returning then
     t.returning = true
     watchInput(t)
-    waitFor(t, function() returnToPin(t, manual) end, LOST)
+    waitFor(t, returnToPin, LOST)
   end
   -- 応答が遅れている間は、上限のないウィンドウ操作を始めずに待つ。
   if valid == nil then return end
   -- 予約後に書き足せるよう、復帰を始める時点から文字数の変化を監視する。
-  t.returnLength = t.field:attributeValue("AXNumberOfCharacters")
+  local length, lengthErr = t.field:attributeValue("AXNumberOfCharacters")
+  if lengthErr == "Messaging failed" then return end
   -- 同じアプリの別ウィンドウから戻るときは、アプリの前面化通知が来ない。
-  t.returned = manual or apps.isFrontmost(t.app)
-  if not manual and (not t.returned or focused(t.app) ~= t.window) then
-    appSwitcher.returnTo(t.app, t.target)
-  end
+  local front = apps.isFrontmost(t.app)
+  local window, windowErr
+  if front then window, windowErr = ax.child(ax.application(t.app), "AXFocusedWindow") end
+  if windowErr == "Messaging failed" then return end
+  t.returnLength, t.returned = length, front
+  if window ~= t.window then appSwitcher.returnTo(t.app, t.target) end
   waitFor(t, replacePin, LOST)
 end
 
 local function copied(t)
-  if not apps.isFrontmost(t.source) then return finish(t) end
+  if not apps.isFrontmost(t.source) then return finish(t, SWITCHED) end
   local count = hs.pasteboard.changeCount()
   if not t.copied then
     if count == t.before then return end
@@ -536,7 +589,7 @@ local function copied(t)
     if not ready then return finish(t, "非公開のコピーは持ち帰れません") end
     t.copied = count
   elseif count ~= t.copied then
-    return finish(t, "コピー内容が変わったため、貼り付けませんでした")
+    return finish(t, CHANGED)
   end
 
   -- 先にコピーできても、予約の確認期限は延ばさない。待っている間の再コピーも検出する。
@@ -550,15 +603,24 @@ local function copied(t)
 end
 
 local function copy(t)
-  if not apps.isFrontmost(t.source) then return finish(t) end
+  if not apps.isFrontmost(t.source) then return finish(t, SWITCHED) end
   local mods = hs.eventtap.checkKeyboardModifiers()
   if mods.ctrl or mods.alt or mods.shift or mods.fn then return end
   local root = ax.application(t.source)
   local field = root and ax.child(root, "AXFocusedUIElement")
   -- フォーカス要素を公開しないアプリでも、本人の ⌘C を失わない。
   if field and secure(field) then return finish(t, "パスワード欄からは持ち帰れません") end
-  if t.sameAppWindow and (not root or ax.child(root, "AXFocusedWindow") ~= t.sameAppWindow) then return finish(t) end
-  if not apps.isFrontmost(t.source) or hs.eventtap.isSecureInputEnabled() then return finish(t) end
+  if t.sameAppWindow then
+    local window, err
+    if root then window, err = ax.child(root, "AXFocusedWindow") end
+    if err == "Messaging failed" then
+      t.timeoutMessage = "コピー元を確認できませんでした"
+      return
+    end
+    if window ~= t.sameAppWindow then return finish(t, SWITCHED) end
+  end
+  if not apps.isFrontmost(t.source) then return finish(t, SWITCHED) end
+  if hs.eventtap.isSecureInputEnabled() then return finish(t, SECURE) end
   t.before = hs.pasteboard.changeCount()
   waitFor(t, copied, "コピーできなかったため、貼り付けませんでした")
   -- グローバルな ⌘C に再入しないよう、コピー元アプリへ直接1回送る。
@@ -573,15 +635,17 @@ function M.bringBack(trigger)
   -- コピーはピンの反映を待たせない。予約の成否で止めるのは復帰と貼り付けだけ。
   if t.source or t.returning or t.afterPin then return end
   local source = hs.application.frontmostApplication()
-  if not source then return finish(t) end
+  if not source then return finish(t, "コピー元を確認できませんでした") end
   if source:pid() == t.app:pid() then
     local window, field = focused(source)
+    if not window then window, field = focused(source) end
     if not window or window == t.window then
       -- 予約したウィンドウ内では通常のコピーとして扱う。
-      if not apps.isFrontmost(source) or hs.eventtap.isSecureInputEnabled() or (field and secure(field)) then
-        return finish(t)
-      end
-      return hs.eventtap.keyStroke({ "cmd" }, "c", 0, source)
+      if not apps.isFrontmost(source) then return finish(t, SWITCHED) end
+      if hs.eventtap.isSecureInputEnabled() or (field and secure(field)) then return finish(t, SECURE) end
+      hs.eventtap.keyStroke({ "cmd" }, "c", 0, source)
+      if not window then ui.toast("ウィンドウを確認できないため、コピーだけしました。予約は続いています") end
+      return
     end
     t.sameAppWindow = window
   end
@@ -590,23 +654,26 @@ function M.bringBack(trigger)
   waitFor(t, copy, "キーが押されたままのため、持ち帰りを中止しました")
 end
 
-local function cancel(t, manual, trigger)
-  if active ~= t or t.returning then return end
-  t.trigger = trigger
-  if t.step == confirmPin then
-    t.afterPin = function() returnToPin(t, manual) end
+local function cancel(t, trigger)
+  if active ~= t then return end
+  -- コピー中や自動復帰中の再押下でも、同じピンの削除に切り替える。
+  t.trigger, t.source, t.copied = trigger, nil, nil
+  if t.returning then return end
+  if not t.placed and t.pinDeadline then
+    t.step, t.deadline, t.timeoutMessage = confirmPin, t.pinDeadline, NOT_INSERTED
+    t.afterPin = function() returnToPin(t) end
     return
   end
   if not t.placed then return finish(t) end
-  returnToPin(t, manual)
+  returnToPin(t)
 end
 
 function M.toggleReservation(trigger)
-  if active then return cancel(active, false, trigger) end
+  if active then return cancel(active, trigger) end
   local t = destination()
   if not t then return ui.toast("貼り付け先のカーソル位置を確認できません") end
   if not returnKey or not returnKey:enable() then return ui.toast("持ち帰るキーを有効にできません") end
-  active = t
+  active, t.reserveTrigger = t, trigger
   t.item = hs.menubar.new()
   if not t.item then return finish(t, "予約先をメニューバーに表示できません") end
   t.item:setTitle(PIN .. " " .. t.app:name() .. "  " .. returnLabel)
@@ -617,12 +684,12 @@ function M.toggleReservation(trigger)
   local watcher = hs.caffeinate.watcher
   t.sleep = watcher.new(function(event)
     if event == watcher.systemWillSleep or event == watcher.screensDidLock or event == watcher.sessionDidResignActive then
-      finish(t)
+      finish(t, "画面ロックなどのため、予約を解除しました")
     end
   end):start()
 
-  -- 元の選択内容を予約だけで消さず、その先頭にピンを入れる。
-  if t.original.length > 0 and not t.field:setAttributeValue("AXSelectedTextRange", { location = t.original.location, length = 0 }) then
+  -- 選択中の文章を残し、その先頭にピンを入れる。
+  if t.selected and not t.field:setAttributeValue("AXSelectedTextRange", { location = t.pin.location, length = 0 }) then
     return finish(t, NOT_INSERTED)
   end
   waitFor(t, insertPin, NOT_INSERTED)
@@ -641,12 +708,7 @@ function M.start(binding, label)
     if M.isReturningTo(app) then
       t.returned = true
     elseif t.returning or (t.source and app:pid() ~= t.source:pid()) then
-      finish(t)
-    elseif app:pid() ~= t.app:pid() then
-      t.away = true
-    elseif t.away then
-      t.away = false
-      if focused(app) == t.window then cancel(t, true) end
+      finish(t, SWITCHED)
     end
   end)
 end

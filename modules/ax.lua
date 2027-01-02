@@ -13,9 +13,11 @@ function M.application(app)
   return M.bounded(hs.axuielement.applicationElement(app))
 end
 
--- 属性の値が要素のとき、上限を付けて返す。取得に失敗したら nil。
+-- 属性の値が要素のとき、上限を付けて返す。取得に失敗したら nil と理由。
 function M.child(element, attribute)
-  return M.bounded(element:attributeValue(attribute))
+  local child, err = element:attributeValue(attribute)
+  if not child then return nil, err end
+  return M.bounded(child)
 end
 
 return M

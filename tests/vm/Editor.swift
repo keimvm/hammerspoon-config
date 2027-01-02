@@ -66,6 +66,11 @@ Timer.scheduledTimer(withTimeInterval: 0.02, repeats: true) { _ in
         try! FileManager.default.removeItem(at: path)
         // 応答しないアプリを再現する。AX の問い合わせは時間切れになる。
         if let seconds = request["stall"] as? Double { return Thread.sleep(forTimeInterval: seconds) }
+        if request["activate"] != nil {
+            app.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            return
+        }
         let value = request["text"] as! String, pos = request["pos"] as! Int, length = request["length"] as! Int
         app.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
